@@ -1,0 +1,83 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.grocy
+public_slug: grocy
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Grocy
+    summary: Local-first household pantry, expiry, shopping list, chores, and battery ERP with an on-demand AI Kitchen & Pantry Assistant and cross-app pantry integration.
+  zh:
+    display_name: Grocy 家庭库存管家
+    summary: 本地优先的家庭食材库存、保质期预警、购物清单、家务与电池管理 ERP，按需提供 AI 厨房与库存助手及跨应用库存集成。
+surface_tone: auto
+access_mode: guest-preview
+routing_mode: spa
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: chef
+    capability_contract: text.generate
+    label: AI Kitchen & Pantry Assistant
+    description: Generates zero-waste rescue meal plans from soon-to-expire fridge items, parses grocery receipts or notes into structured Purchase entries, and builds smart restock shopping lists.
+    required: true
+  - slot_id: ocr
+    capability_contract: document.ocr
+    label: Receipt Photo OCR
+    description: Optional document OCR model that extracts line items, quantities, and prices from a grocery receipt photo for review in the Purchase parser.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4444
+  web:
+    command: pnpm run dev:web
+    local_port: 4444
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: in-app-only
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: not-applicable
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: Bernd Bestel and Grocy contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/grocy
+  support_url: https://github.com/nimiplatform/grocy/issues

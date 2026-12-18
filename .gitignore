@@ -1,4 +1,8 @@
-embedded.txt
-/.release
-/packages
-/public/packages
+node_modules/
+dist/
+dist-web/
+.nimi/local/
+.release/
+*.local
+*.log
+.DS_Store
