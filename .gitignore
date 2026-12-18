@@ -6,3 +6,5 @@ dist-web/
 *.local
 *.log
 .DS_Store
+
+.vite/
