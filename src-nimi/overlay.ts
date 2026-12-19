@@ -1,9 +1,12 @@
 import {
+  addImportedMealieRecipeToShoppingList,
   addShoppingNoteToGrocy,
   fetchLiveGrocyPantrySnapshot,
+  planImportedMealieRecipe,
   runKitchenAssistantStream,
   sendRecipeToMealie,
   type GrocyPantrySnapshot,
+  type MealieShoppingListSummary,
   type SuggestedShoppingItem,
 } from './kitchen-assistant.js';
 import { initNimiShellForGrocy } from './shell-bootstrap.js';
@@ -100,10 +103,56 @@ function mountAiKitchenModal(): void {
   mealieRow.hidden = true;
   const sendMealieBtn = createElement('button', 'grocy-ai-btn grocy-ai-btn-secondary', 'Send Recipe to Mealie');
   sendMealieBtn.type = 'button';
+  sendMealieBtn.setAttribute('data-testid', 'grocy-mealie-import-btn');
   const mealieStatus = createElement('span', 'grocy-ai-mealie-status');
+  mealieStatus.setAttribute('data-testid', 'grocy-mealie-import-status');
   mealieRow.append(sendMealieBtn, mealieStatus);
 
-  body.append(stockSummaryBox, presetsRow, promptInput, actionsRow, noticeBox, outputBox, shoppingSection, mealieRow);
+  const mealieFollowups = createElement('div', 'grocy-ai-mealie-followups');
+  mealieFollowups.hidden = true;
+  mealieFollowups.setAttribute('data-testid', 'grocy-mealie-followups');
+
+  const importedHeader = createElement('div', 'grocy-ai-mealie-followup-title');
+  importedHeader.setAttribute('data-testid', 'grocy-mealie-imported-recipe');
+
+  const tomorrowIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const planRow = createElement('div', 'grocy-ai-mealie-followup-row');
+  const planDateInput = createElement('input', 'grocy-ai-control-input');
+  planDateInput.type = 'date';
+  planDateInput.value = tomorrowIso;
+  planDateInput.setAttribute('aria-label', 'Mealie meal plan date');
+  planDateInput.setAttribute('data-testid', 'grocy-mealie-plan-date');
+  const planMealieBtn = createElement('button', 'grocy-ai-btn grocy-ai-btn-small', 'Add to Mealie Meal Plan');
+  planMealieBtn.type = 'button';
+  planMealieBtn.setAttribute('data-testid', 'grocy-mealie-plan-btn');
+  const planStatus = createElement('span', 'grocy-ai-mealie-status');
+  planStatus.setAttribute('data-testid', 'grocy-mealie-plan-status');
+  planRow.append(planDateInput, planMealieBtn, planStatus);
+
+  const shopRow = createElement('div', 'grocy-ai-mealie-followup-row');
+  const shopListSelect = createElement('select', 'grocy-ai-control-input');
+  shopListSelect.setAttribute('aria-label', 'Mealie shopping list');
+  shopListSelect.setAttribute('data-testid', 'grocy-mealie-list-select');
+  const shopMealieBtn = createElement('button', 'grocy-ai-btn grocy-ai-btn-small', 'Add Ingredients to Mealie List');
+  shopMealieBtn.type = 'button';
+  shopMealieBtn.setAttribute('data-testid', 'grocy-mealie-shop-btn');
+  const shopStatus = createElement('span', 'grocy-ai-mealie-status');
+  shopStatus.setAttribute('data-testid', 'grocy-mealie-shop-status');
+  shopRow.append(shopListSelect, shopMealieBtn, shopStatus);
+
+  mealieFollowups.append(importedHeader, planRow, shopRow);
+
+  body.append(
+    stockSummaryBox,
+    presetsRow,
+    promptInput,
+    actionsRow,
+    noticeBox,
+    outputBox,
+    shoppingSection,
+    mealieRow,
+    mealieFollowups,
+  );
   panel.append(header, body);
   backdrop.append(panel);
   root.append(fab, backdrop);
@@ -111,7 +160,39 @@ function mountAiKitchenModal(): void {
 
   let latestSnapshot: GrocyPantrySnapshot | null = null;
   let latestGeneratedText = '';
+  let activeImportedMealieRecipeId = '';
+  let activeImportedMealieRecipeName = '';
   let activeAbort: AbortController | null = null;
+
+  const populateMealieLists = (lists: readonly MealieShoppingListSummary[]) => {
+    shopListSelect.replaceChildren();
+    if (lists.length === 0) {
+      const emptyOpt = createElement('option', undefined, 'No Mealie shopping lists found');
+      emptyOpt.value = '';
+      shopListSelect.append(emptyOpt);
+      shopListSelect.disabled = true;
+      shopMealieBtn.disabled = true;
+      return;
+    }
+    shopListSelect.disabled = false;
+    shopMealieBtn.disabled = false;
+    for (const list of lists) {
+      const opt = createElement('option', undefined, list.name);
+      opt.value = list.id;
+      shopListSelect.append(opt);
+    }
+  };
+
+  const resetMealieHandoffState = () => {
+    activeImportedMealieRecipeId = '';
+    activeImportedMealieRecipeName = '';
+    mealieFollowups.hidden = true;
+    importedHeader.textContent = '';
+    planStatus.textContent = '';
+    shopStatus.textContent = '';
+    planMealieBtn.disabled = false;
+    shopMealieBtn.disabled = false;
+  };
 
   const presetPrompts = [
     {
@@ -262,6 +343,7 @@ function mountAiKitchenModal(): void {
     shoppingSection.hidden = true;
     mealieRow.hidden = true;
     mealieStatus.textContent = '';
+    resetMealieHandoffState();
 
     if (!latestSnapshot) {
       await loadSnapshot();
@@ -315,16 +397,63 @@ function mountAiKitchenModal(): void {
   sendMealieBtn.addEventListener('click', async () => {
     if (!latestGeneratedText.trim()) return;
     sendMealieBtn.disabled = true;
+    resetMealieHandoffState();
     mealieStatus.textContent = 'Sending to Mealie...';
     try {
       const resp = await sendRecipeToMealie(latestGeneratedText);
-      mealieStatus.textContent = resp.ok
-        ? (resp.slug ? `Imported to Mealie (${resp.slug}).` : 'Imported to Mealie.')
-        : resp.message;
+      if (!resp.ok) {
+        mealieStatus.textContent = resp.message;
+        return;
+      }
+      mealieStatus.textContent = resp.slug
+        ? `Imported to Mealie (${resp.slug}).`
+        : 'Imported to Mealie.';
+      if (resp.recipeId) {
+        activeImportedMealieRecipeId = resp.recipeId;
+        activeImportedMealieRecipeName = resp.recipeName || resp.slug || 'Imported Recipe';
+        importedHeader.textContent = `Mealie Handoff Ready: ${activeImportedMealieRecipeName} (${resp.slug})`;
+        populateMealieLists(resp.shoppingLists);
+        mealieFollowups.hidden = false;
+      }
     } catch (error) {
       mealieStatus.textContent = error instanceof Error ? error.message : 'Could not send to Mealie.';
     } finally {
       sendMealieBtn.disabled = false;
+    }
+  });
+
+  planMealieBtn.addEventListener('click', async () => {
+    if (!activeImportedMealieRecipeId) return;
+    planMealieBtn.disabled = true;
+    planStatus.textContent = 'Adding to Meal Plan...';
+    try {
+      const resp = await planImportedMealieRecipe(activeImportedMealieRecipeId, planDateInput.value);
+      planStatus.textContent = resp.ok
+        ? `Planned "${activeImportedMealieRecipeName}" for ${planDateInput.value}.`
+        : resp.message;
+    } catch (error) {
+      planStatus.textContent = error instanceof Error ? error.message : 'Could not update Mealie Meal Plan.';
+    } finally {
+      planMealieBtn.disabled = false;
+    }
+  });
+
+  shopMealieBtn.addEventListener('click', async () => {
+    if (!activeImportedMealieRecipeId || !shopListSelect.value) return;
+    shopMealieBtn.disabled = true;
+    shopStatus.textContent = 'Adding ingredients...';
+    try {
+      const resp = await addImportedMealieRecipeToShoppingList(
+        activeImportedMealieRecipeId,
+        shopListSelect.value,
+      );
+      shopStatus.textContent = resp.ok
+        ? `Added ingredients to "${resp.listName}".`
+        : resp.message;
+    } catch (error) {
+      shopStatus.textContent = error instanceof Error ? error.message : 'Could not update Mealie shopping list.';
+    } finally {
+      shopMealieBtn.disabled = false;
     }
   });
 }

@@ -329,7 +329,89 @@ export async function runKitchenAssistantStream(options: {
   }
 }
 
-export async function sendRecipeToMealie(recipeText: string): Promise<{ ok: true; slug: string } | { ok: false; message: string }> {
+export interface MealieShoppingListSummary {
+  readonly id: string;
+  readonly name: string;
+}
+
+export type MealieRecipeImportResult =
+  | {
+      readonly ok: true;
+      readonly slug: string;
+      readonly recipeId: string;
+      readonly recipeName: string;
+      readonly shoppingLists: readonly MealieShoppingListSummary[];
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    };
+
+async function invokeAndPollMealieOperation(
+  scope: {
+    readonly signal: AbortSignal;
+    readonly client: {
+      readonly integration: {
+        readonly invoke: (input: {
+          readonly targetRef: string;
+          readonly operation: string;
+          readonly inputJson: string;
+        }) => Promise<{
+          readonly callId: string;
+          readonly status: string;
+          readonly resultJson: string;
+          readonly errorCode: string;
+        }>;
+        readonly getCall: (input: { readonly callId: string }) => Promise<{
+          readonly callId: string;
+          readonly status: string;
+          readonly resultJson: string;
+          readonly errorCode: string;
+        }>;
+      };
+    };
+  },
+  targetRef: string,
+  operation: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 180_000,
+): Promise<{ readonly ok: true; readonly data: Record<string, unknown> } | { readonly ok: false; readonly message: string }> {
+  let result = await scope.client.integration.invoke({
+    targetRef,
+    operation,
+    inputJson: JSON.stringify(payload),
+  });
+  const deadline = Date.now() + timeoutMs;
+  while (result.status === 'accepted' && Date.now() < deadline) {
+    if (scope.signal.aborted) {
+      return { ok: false, message: `Mealie ${operation} canceled because the session ended.` };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (scope.signal.aborted) {
+      return { ok: false, message: `Mealie ${operation} canceled because the session ended.` };
+    }
+    result = await scope.client.integration.getCall({ callId: result.callId });
+  }
+  if (result.status !== 'completed') {
+    return {
+      ok: false,
+      message: result.errorCode || `Mealie ${operation} ended with status: ${result.status}`,
+    };
+  }
+  try {
+    const parsed = JSON.parse(result.resultJson || '{}') as unknown;
+    return {
+      ok: true,
+      data: parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {},
+    };
+  } catch {
+    return { ok: true, data: {} };
+  }
+}
+
+export async function sendRecipeToMealie(recipeText: string): Promise<MealieRecipeImportResult> {
   const runtimeResult = await requireNimiRuntime({
     feature: 'Send Recipe to Mealie',
     action: 'partners',
@@ -349,32 +431,155 @@ export async function sendRecipeToMealie(recipeText: string): Promise<{ ok: true
       message: 'Mealie kitchen.import is not connected or permitted in Nimi Home yet.',
     };
   }
-  let result = await scope.client.integration.invoke({
-    targetRef: mealieTarget.targetRef,
-    operation: 'kitchen.import',
-    inputJson: JSON.stringify({ source: recipeText.slice(0, 48_000) }),
-  });
-  const deadline = Date.now() + 180_000;
-  while (result.status === 'accepted' && Date.now() < deadline) {
-    if (scope.signal.aborted) {
-      return { ok: false, message: 'Mealie import canceled because the session ended.' };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    if (scope.signal.aborted) {
-      return { ok: false, message: 'Mealie import canceled because the session ended.' };
-    }
-    result = await scope.client.integration.getCall({ callId: result.callId });
+
+  const imported = await invokeAndPollMealieOperation(
+    scope,
+    mealieTarget.targetRef,
+    'kitchen.import',
+    { source: recipeText.slice(0, 48_000) },
+  );
+  if (!imported.ok) {
+    return imported;
   }
-  if (result.status !== 'completed') {
+
+  const slug = typeof imported.data.slug === 'string' ? imported.data.slug.trim() : '';
+  let recipeId = '';
+  let recipeName = slug;
+  let shoppingLists: MealieShoppingListSummary[] = [];
+
+  if (slug && mealieTarget.permittedOperations.includes('kitchen.recipe')) {
+    const details = await invokeAndPollMealieOperation(
+      scope,
+      mealieTarget.targetRef,
+      'kitchen.recipe',
+      { slug },
+      30_000,
+    );
+    if (details.ok) {
+      if (typeof details.data.id === 'string') recipeId = details.data.id.trim();
+      if (typeof details.data.name === 'string' && details.data.name.trim()) {
+        recipeName = details.data.name.trim();
+      }
+    }
+  }
+
+  if (mealieTarget.permittedOperations.includes('kitchen.lists')) {
+    const listsResp = await invokeAndPollMealieOperation(
+      scope,
+      mealieTarget.targetRef,
+      'kitchen.lists',
+      {},
+      30_000,
+    );
+    if (listsResp.ok && Array.isArray(listsResp.data.lists)) {
+      shoppingLists = listsResp.data.lists
+        .filter(
+          (entry): entry is { id: string; name: string } =>
+            Boolean(
+              entry &&
+                typeof entry === 'object' &&
+                typeof (entry as { id?: unknown }).id === 'string' &&
+                typeof (entry as { name?: unknown }).name === 'string',
+            ),
+        )
+        .map((entry) => ({ id: entry.id.trim(), name: entry.name.trim() || 'Shopping List' }))
+        .filter((entry) => entry.id.length > 0);
+    }
+  }
+
+  return {
+    ok: true,
+    slug,
+    recipeId,
+    recipeName,
+    shoppingLists,
+  };
+}
+
+export async function planImportedMealieRecipe(
+  recipeId: string,
+  date: string,
+): Promise<{ readonly ok: true; readonly planEntryId: string } | { readonly ok: false; readonly message: string }> {
+  const trimmedRecipeId = recipeId.trim();
+  const trimmedDate = date.trim();
+  if (!trimmedRecipeId || !/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+    return { ok: false, message: 'A valid Mealie recipe ID and YYYY-MM-DD date are required.' };
+  }
+  const runtimeResult = await requireNimiRuntime({
+    feature: 'Add Recipe to Mealie Meal Plan',
+    action: 'partners',
+  });
+  if (!runtimeResult.ok) {
+    return { ok: false, message: 'Connect to Nimi Home to plan meals in Mealie.' };
+  }
+  const { scope } = runtimeResult;
+  const catalog = await scope.client.integration.listCatalog();
+  const mealieTarget = catalog.find(
+    (target) => target.integrationId === MEALIE_INTEGRATION_ID
+      && target.permittedOperations.includes('kitchen.plan'),
+  );
+  if (!mealieTarget) {
     return {
       ok: false,
-      message: result.errorCode || `Mealie import ended with status: ${result.status}`,
+      message: 'Mealie kitchen.plan is not connected or permitted in Nimi Home yet.',
     };
   }
-  try {
-    const parsed = JSON.parse(result.resultJson || '{}') as { slug?: unknown };
-    return { ok: true, slug: typeof parsed.slug === 'string' ? parsed.slug : '' };
-  } catch {
-    return { ok: true, slug: '' };
+  const planned = await invokeAndPollMealieOperation(
+    scope,
+    mealieTarget.targetRef,
+    'kitchen.plan',
+    { recipeId: trimmedRecipeId, date: trimmedDate },
+    30_000,
+  );
+  if (!planned.ok) {
+    return planned;
   }
+  return {
+    ok: true,
+    planEntryId: typeof planned.data.id === 'string' ? planned.data.id : '',
+  };
+}
+
+export async function addImportedMealieRecipeToShoppingList(
+  recipeId: string,
+  listId: string,
+): Promise<{ readonly ok: true; readonly listName: string } | { readonly ok: false; readonly message: string }> {
+  const trimmedRecipeId = recipeId.trim();
+  const trimmedListId = listId.trim();
+  if (!trimmedRecipeId || !trimmedListId) {
+    return { ok: false, message: 'Select a Mealie shopping list first.' };
+  }
+  const runtimeResult = await requireNimiRuntime({
+    feature: 'Add Recipe Ingredients to Mealie Shopping List',
+    action: 'partners',
+  });
+  if (!runtimeResult.ok) {
+    return { ok: false, message: 'Connect to Nimi Home to update Mealie shopping lists.' };
+  }
+  const { scope } = runtimeResult;
+  const catalog = await scope.client.integration.listCatalog();
+  const mealieTarget = catalog.find(
+    (target) => target.integrationId === MEALIE_INTEGRATION_ID
+      && target.permittedOperations.includes('kitchen.shop'),
+  );
+  if (!mealieTarget) {
+    return {
+      ok: false,
+      message: 'Mealie kitchen.shop is not connected or permitted in Nimi Home yet.',
+    };
+  }
+  const shopped = await invokeAndPollMealieOperation(
+    scope,
+    mealieTarget.targetRef,
+    'kitchen.shop',
+    { recipeId: trimmedRecipeId, listId: trimmedListId },
+    30_000,
+  );
+  if (!shopped.ok) {
+    return shopped;
+  }
+  return {
+    ok: true,
+    listName: typeof shopped.data.name === 'string' ? shopped.data.name : 'Mealie Shopping List',
+  };
 }
