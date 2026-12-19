@@ -160,6 +160,7 @@ function mountAiKitchenModal(): void {
 
   let latestSnapshot: GrocyPantrySnapshot | null = null;
   let latestGeneratedText = '';
+  let activeImportedMealieTargetRef = '';
   let activeImportedMealieRecipeId = '';
   let activeImportedMealieRecipeName = '';
   let activeAbort: AbortController | null = null;
@@ -184,6 +185,7 @@ function mountAiKitchenModal(): void {
   };
 
   const resetMealieHandoffState = () => {
+    activeImportedMealieTargetRef = '';
     activeImportedMealieRecipeId = '';
     activeImportedMealieRecipeName = '';
     mealieFollowups.hidden = true;
@@ -409,6 +411,7 @@ function mountAiKitchenModal(): void {
         ? `Imported to Mealie (${resp.slug}).`
         : 'Imported to Mealie.';
       if (resp.recipeId) {
+        activeImportedMealieTargetRef = resp.targetRef;
         activeImportedMealieRecipeId = resp.recipeId;
         activeImportedMealieRecipeName = resp.recipeName || resp.slug || 'Imported Recipe';
         importedHeader.textContent = `Mealie Handoff Ready: ${activeImportedMealieRecipeName} (${resp.slug})`;
@@ -427,7 +430,11 @@ function mountAiKitchenModal(): void {
     planMealieBtn.disabled = true;
     planStatus.textContent = 'Adding to Meal Plan...';
     try {
-      const resp = await planImportedMealieRecipe(activeImportedMealieRecipeId, planDateInput.value);
+      const resp = await planImportedMealieRecipe(
+        activeImportedMealieRecipeId,
+        planDateInput.value,
+        activeImportedMealieTargetRef,
+      );
       planStatus.textContent = resp.ok
         ? `Planned "${activeImportedMealieRecipeName}" for ${planDateInput.value}.`
         : resp.message;
@@ -446,6 +453,7 @@ function mountAiKitchenModal(): void {
       const resp = await addImportedMealieRecipeToShoppingList(
         activeImportedMealieRecipeId,
         shopListSelect.value,
+        activeImportedMealieTargetRef,
       );
       shopStatus.textContent = resp.ok
         ? `Added ingredients to "${resp.listName}".`

@@ -337,6 +337,7 @@ export interface MealieShoppingListSummary {
 export type MealieRecipeImportResult =
   | {
       readonly ok: true;
+      readonly targetRef: string;
       readonly slug: string;
       readonly recipeId: string;
       readonly recipeName: string;
@@ -489,6 +490,7 @@ export async function sendRecipeToMealie(recipeText: string): Promise<MealieReci
 
   return {
     ok: true,
+    targetRef: mealieTarget.targetRef,
     slug,
     recipeId,
     recipeName,
@@ -499,6 +501,7 @@ export async function sendRecipeToMealie(recipeText: string): Promise<MealieReci
 export async function planImportedMealieRecipe(
   recipeId: string,
   date: string,
+  preferredTargetRef?: string,
 ): Promise<{ readonly ok: true; readonly planEntryId: string } | { readonly ok: false; readonly message: string }> {
   const trimmedRecipeId = recipeId.trim();
   const trimmedDate = date.trim();
@@ -514,10 +517,18 @@ export async function planImportedMealieRecipe(
   }
   const { scope } = runtimeResult;
   const catalog = await scope.client.integration.listCatalog();
-  const mealieTarget = catalog.find(
-    (target) => target.integrationId === MEALIE_INTEGRATION_ID
-      && target.permittedOperations.includes('kitchen.plan'),
-  );
+  const mealieTarget =
+    (preferredTargetRef
+      ? catalog.find(
+          (target) => target.targetRef === preferredTargetRef
+            && target.integrationId === MEALIE_INTEGRATION_ID
+            && target.permittedOperations.includes('kitchen.plan'),
+        )
+      : undefined)
+    ?? catalog.find(
+      (target) => target.integrationId === MEALIE_INTEGRATION_ID
+        && target.permittedOperations.includes('kitchen.plan'),
+    );
   if (!mealieTarget) {
     return {
       ok: false,
@@ -543,6 +554,7 @@ export async function planImportedMealieRecipe(
 export async function addImportedMealieRecipeToShoppingList(
   recipeId: string,
   listId: string,
+  preferredTargetRef?: string,
 ): Promise<{ readonly ok: true; readonly listName: string } | { readonly ok: false; readonly message: string }> {
   const trimmedRecipeId = recipeId.trim();
   const trimmedListId = listId.trim();
@@ -558,10 +570,18 @@ export async function addImportedMealieRecipeToShoppingList(
   }
   const { scope } = runtimeResult;
   const catalog = await scope.client.integration.listCatalog();
-  const mealieTarget = catalog.find(
-    (target) => target.integrationId === MEALIE_INTEGRATION_ID
-      && target.permittedOperations.includes('kitchen.shop'),
-  );
+  const mealieTarget =
+    (preferredTargetRef
+      ? catalog.find(
+          (target) => target.targetRef === preferredTargetRef
+            && target.integrationId === MEALIE_INTEGRATION_ID
+            && target.permittedOperations.includes('kitchen.shop'),
+        )
+      : undefined)
+    ?? catalog.find(
+      (target) => target.integrationId === MEALIE_INTEGRATION_ID
+        && target.permittedOperations.includes('kitchen.shop'),
+    );
   if (!mealieTarget) {
     return {
       ok: false,
