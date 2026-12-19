@@ -349,11 +349,22 @@ export async function sendRecipeToMealie(recipeText: string): Promise<{ ok: true
       message: 'Mealie kitchen.import is not connected or permitted in Nimi Home yet.',
     };
   }
-  const result = await scope.client.integration.invoke({
+  let result = await scope.client.integration.invoke({
     targetRef: mealieTarget.targetRef,
     operation: 'kitchen.import',
     inputJson: JSON.stringify({ source: recipeText.slice(0, 48_000) }),
   });
+  const deadline = Date.now() + 180_000;
+  while (result.status === 'accepted' && Date.now() < deadline) {
+    if (scope.signal.aborted) {
+      return { ok: false, message: 'Mealie import canceled because the session ended.' };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (scope.signal.aborted) {
+      return { ok: false, message: 'Mealie import canceled because the session ended.' };
+    }
+    result = await scope.client.integration.getCall({ callId: result.callId });
+  }
   if (result.status !== 'completed') {
     return {
       ok: false,
