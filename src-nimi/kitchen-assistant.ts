@@ -498,6 +498,48 @@ export async function sendRecipeToMealie(recipeText: string): Promise<MealieReci
   };
 }
 
+interface MealieCatalogEntry {
+  readonly targetRef: string;
+  readonly integrationId: string;
+  readonly permittedOperations: readonly string[];
+}
+
+function resolveMealieFollowupTarget(
+  catalog: readonly MealieCatalogEntry[],
+  operation: 'kitchen.plan' | 'kitchen.shop',
+  preferredTargetRef?: string,
+): { readonly ok: true; readonly target: MealieCatalogEntry } | { readonly ok: false; readonly message: string } {
+  if (preferredTargetRef !== undefined) {
+    const trimmedTargetRef = preferredTargetRef.trim();
+    const exactTarget = trimmedTargetRef
+      ? catalog.find(
+          (target) => target.targetRef === trimmedTargetRef
+            && target.integrationId === MEALIE_INTEGRATION_ID
+            && target.permittedOperations.includes(operation),
+        )
+      : undefined;
+    if (!exactTarget) {
+      return {
+        ok: false,
+        message: `The original Mealie instance where this recipe was imported is no longer connected or permitted for ${operation} in Nimi Home.`,
+      };
+    }
+    return { ok: true, target: exactTarget };
+  }
+
+  const mealieTarget = catalog.find(
+    (target) => target.integrationId === MEALIE_INTEGRATION_ID
+      && target.permittedOperations.includes(operation),
+  );
+  if (!mealieTarget) {
+    return {
+      ok: false,
+      message: `Mealie ${operation} is not connected or permitted in Nimi Home yet.`,
+    };
+  }
+  return { ok: true, target: mealieTarget };
+}
+
 export async function planImportedMealieRecipe(
   recipeId: string,
   date: string,
@@ -517,27 +559,13 @@ export async function planImportedMealieRecipe(
   }
   const { scope } = runtimeResult;
   const catalog = await scope.client.integration.listCatalog();
-  const mealieTarget =
-    (preferredTargetRef
-      ? catalog.find(
-          (target) => target.targetRef === preferredTargetRef
-            && target.integrationId === MEALIE_INTEGRATION_ID
-            && target.permittedOperations.includes('kitchen.plan'),
-        )
-      : undefined)
-    ?? catalog.find(
-      (target) => target.integrationId === MEALIE_INTEGRATION_ID
-        && target.permittedOperations.includes('kitchen.plan'),
-    );
-  if (!mealieTarget) {
-    return {
-      ok: false,
-      message: 'Mealie kitchen.plan is not connected or permitted in Nimi Home yet.',
-    };
+  const resolvedTarget = resolveMealieFollowupTarget(catalog, 'kitchen.plan', preferredTargetRef);
+  if (!resolvedTarget.ok) {
+    return resolvedTarget;
   }
   const planned = await invokeAndPollMealieOperation(
     scope,
-    mealieTarget.targetRef,
+    resolvedTarget.target.targetRef,
     'kitchen.plan',
     { recipeId: trimmedRecipeId, date: trimmedDate },
     30_000,
@@ -570,27 +598,13 @@ export async function addImportedMealieRecipeToShoppingList(
   }
   const { scope } = runtimeResult;
   const catalog = await scope.client.integration.listCatalog();
-  const mealieTarget =
-    (preferredTargetRef
-      ? catalog.find(
-          (target) => target.targetRef === preferredTargetRef
-            && target.integrationId === MEALIE_INTEGRATION_ID
-            && target.permittedOperations.includes('kitchen.shop'),
-        )
-      : undefined)
-    ?? catalog.find(
-      (target) => target.integrationId === MEALIE_INTEGRATION_ID
-        && target.permittedOperations.includes('kitchen.shop'),
-    );
-  if (!mealieTarget) {
-    return {
-      ok: false,
-      message: 'Mealie kitchen.shop is not connected or permitted in Nimi Home yet.',
-    };
+  const resolvedTarget = resolveMealieFollowupTarget(catalog, 'kitchen.shop', preferredTargetRef);
+  if (!resolvedTarget.ok) {
+    return resolvedTarget;
   }
   const shopped = await invokeAndPollMealieOperation(
     scope,
-    mealieTarget.targetRef,
+    resolvedTarget.target.targetRef,
     'kitchen.shop',
     { recipeId: trimmedRecipeId, listId: trimmedListId },
     30_000,
