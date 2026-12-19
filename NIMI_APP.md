@@ -1,43 +1,45 @@
 # Grocy — ERP Beyond Your Fridge
 
-Grocy is a local-first household pantry, expiry tracker, shopping list, chore, and battery ERP. Track what is inside your fridge, pantry, and freezer, spot items expiring in the next few days before they go to waste, automatically restock anything below its minimum stock level, and keep recurring household chores and rechargeable batteries on schedule.
+Grocy is the full upstream PHP + SQLite household ERP for tracking groceries, expiry dates, shopping lists, recipes, meal plans, chores, tasks, batteries, and household equipment locally on your PC. Everything runs against a real local SQLite database (`grocy.db`) owned by your Nimi Desktop profile — no cloud server or external account required.
 
 ## First Steps
 
-1. **Open Stock Overview right away** — Grocy starts immediately offline with realistic household pantry, fridge, and freezer stock, including items expiring in 1–3 days and items below minimum stock. No sign-in is required to browse, edit, purchase, consume, open, or transfer stock.
-2. **Track daily stock movements** — Click **Consume (-1)**, **Open**, **Spoil**, **Purchase**, or **Transfer** directly from any product row, or open **Stock Operations** to record batches with Grocy date shorthands (`+7d`, `+1m`, `YYYYMMDD`, or `x` for never overdue).
-3. **Keep your Shopping List synced** — Open **Shopping List** to auto-add products that drop below their defined minimum stock amount, add overdue or expired items in one click, or mark purchased items to move them directly into Stock.
-4. **Stay on top of Chores, Batteries & Master Data** — Use **Chores & Batteries** for one-click chore execution and battery charge tracking, and **Master Data** to manage products, storage locations, minimum stock thresholds, and JSON backups.
+1. **Open Stock Overview right away** — Grocy starts locally with single-user desktop mode enabled (`DISABLE_AUTH=true`) and automatically initializes its SQLite database through upstream Grocy migrations.
+2. **Define your household master data** — Open **Manage master data** in the sidebar to create **Products**, **Locations** (Fridge, Freezer, Pantry), **Quantity units**, **Stores**, **Chores**, and **Batteries**, including barcodes and minimum stock thresholds.
+3. **Track daily stock movements** — Use **Purchase**, **Consume**, **Transfer**, and **Inventory** in the sidebar to log stock batches with best-before dates, prices, and locations, or scan/test barcodes via **Barcode scanner testing**.
+4. **Automate Shopping Lists, Recipes, Chores & Batteries** — Add below-minimum or expired items to your **Shopping list** in one click, plan weekly meals in **Recipes** and **Meal plan**, and track recurring **Chores**, **Tasks**, and **Batteries**.
 
-## Optional AI Kitchen & Pantry Assistant (Nimi Runtime)
+## Optional AI Kitchen Assistant (Nimi Runtime)
 
-Open **AI Kitchen** from the top bar whenever you want on-demand AI assistance routed through your connected Nimi PC:
+Click the floating **AI Kitchen** button (or press `Alt+K`) whenever you want on-demand AI assistance routed through your connected Nimi PC:
 
-- **Zero-Waste Rescue Meals (`chef` slot)** — Reads your soon-to-expire and overdue fridge/pantry items to suggest practical rescue meals and lets you add any missing ingredients straight to your Shopping List.
-- **Receipt to Purchase Parser (`chef` slot + optional `ocr` slot)** — Paste grocery receipt text or upload a receipt photo (when the optional `ocr` document OCR slot is configured) to extract structured Purchase drafts and review them before adding to Stock in one click.
-- **Smart Restock Planner (`chef` slot)** — Reviews low-stock, expiring, and recently consumed items to recommend a prioritized restock shopping list.
+- **Zero-Waste Rescue Recipes (`kitchen_assistant` slot)** — Reads your live due-soon, overdue, expired, and active stock directly from Grocy's local SQLite REST API to recommend recipes that use expiring items first.
+- **One-Click Shopping List Additions** — Add any suggested missing ingredients directly to your real Grocy shopping list.
+- **Optional Mealie Handoff** — When Mealie is connected and permitted in Nimi Home, send a generated recipe straight into Mealie via `kitchen.import`.
 
-If Nimi is not connected or a slot is not configured yet, clicking an AI action opens Nimi Center to guide setup while leaving all local pantry data untouched.
+If Nimi is not connected or the `kitchen_assistant` slot is not configured yet, requesting AI generation opens Nimi Center to guide setup while leaving all local Grocy data untouched.
 
 ## Cross-App Pantry Integration
 
-When connected to Nimi Runtime, Grocy passively registers the local partner service `io.github.nimiplatform.grocy.pantry.v1` (**Grocy · Household Pantry & Stock**) so permitted Nimi Apps (such as meal planners or household assistants) can:
+When connected to Nimi Runtime, Grocy registers the local integration provider `io.github.nimiplatform.grocy.pantry.v1` (**Grocy pantry on this PC**) backed directly by Grocy's local REST API and SQLite database. Permitted Nimi Apps can invoke:
 
-- Read expiring and active household stock (`pantry.list_expiring_stock`)
-- Add needed ingredients straight onto your live Grocy Shopping List (`pantry.add_shopping_item`)
+- `pantry.list_stock` — Read active stock items, quantities, and best-before dates
+- `pantry.list_expiring_stock` — Read due-soon, overdue, expired, and below-minimum stock
+- `pantry.add_shopping_item` — Add a note or product entry onto your live Grocy shopping list
+- `pantry.consume_stock` — Record stock consumption for a product
 
-Permissions are controlled in Nimi Home, and Grocy unregisters automatically whenever your session disconnects or is revoked.
+Each operation is granted individually in Nimi Home, write operations are never replayed automatically, and Grocy unregisters automatically whenever your session disconnects or is revoked.
 
 ## Data & Privacy
 
-- All products, stock batches, transaction journal entries, shopping lists, chores, and batteries are stored locally in your browser's `localStorage` on this device.
-- Export or restore a complete JSON backup at any time from **Master Data → Backup & Restore**.
-- Only the pantry summary, receipt text, or receipt image you explicitly submit inside **AI Kitchen** is sent to your configured Nimi Runtime model.
+- All products, stock batches, transaction logs, shopping lists, recipes, meal plans, chores, batteries, and attachments are stored locally inside your Nimi Host profile under `grocy-data/grocy.db` and `grocy-data/storage/`.
+- Grocy's embedded PHP server binds exclusively to `127.0.0.1` and requires a per-process host secret header from the supervising Electron host.
+- Only the live stock summary and prompt you explicitly submit inside **AI Kitchen** are sent to your configured Nimi Runtime model.
 
 ## Limitations
 
-- This local-first Nimi App runs entirely client-side without requiring a PHP server, SQLite file server, or external cloud database.
-- Camera barcode scanning and external Open Food Facts lookups are not included; barcode strings can be stored in Product Master Data and matched manually.
+- Grocy runs as a native desktop Nimi App with an embedded PHP 8.5 + SQLite runtime and is not published as a browser-only hosted Web app.
+- External barcode lookup plugins and label-printer webhooks are disabled by default unless explicitly configured in `grocy-data/config.php`.
 
 ## Help & Upstream Project
 

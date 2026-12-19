@@ -4,55 +4,52 @@ profile: standalone
 app_id: io.github.nimiplatform.grocy
 public_slug: grocy
 carriers:
-  - managed-web
-  - web
+  - native
+surface_tone: auto
+access_mode: guest-preview
 locales:
   en:
     display_name: Grocy
-    summary: Local-first household pantry, expiry, shopping list, chores, and battery ERP with an on-demand AI Kitchen & Pantry Assistant and cross-app pantry integration.
+    summary: Local-first household pantry, expiry, shopping list, recipes, chores, and battery ERP powered by upstream Grocy PHP + SQLite, with cross-app pantry integration and an on-demand Nimi AI Kitchen Assistant.
   zh:
     display_name: Grocy 家庭库存管家
-    summary: 本地优先的家庭食材库存、保质期预警、购物清单、家务与电池管理 ERP，按需提供 AI 厨房与库存助手及跨应用库存集成。
-surface_tone: auto
-access_mode: guest-preview
-routing_mode: spa
+    summary: 本地优先的家庭食材库存、保质期预警、购物清单、食谱、家务与电池管理 ERP，内置原版 Grocy PHP 与 SQLite 引擎，支持跨应用库存集成与按需 Nimi AI 厨房助手。
 app_access:
   - runtime.consume
   - integration.provide
+  - integration.consume
 ai_slots:
-  - slot_id: chef
+  - slot_id: kitchen_assistant
     capability_contract: text.generate
-    label: AI Kitchen & Pantry Assistant
-    description: Generates zero-waste rescue meal plans from soon-to-expire fridge items, parses grocery receipts or notes into structured Purchase entries, and builds smart restock shopping lists.
+    label: AI Kitchen Assistant
+    description: Reads live expiring and in-stock items from your Grocy SQLite pantry to suggest rescue recipes and meal-prep plans, and lets you add missing ingredients directly to your Grocy shopping list.
     required: true
-  - slot_id: ocr
-    capability_contract: document.ocr
-    label: Receipt Photo OCR
-    description: Optional document OCR model that extracts line items, quantities, and prices from a grocery receipt photo for review in the Purchase parser.
-    required: false
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (grocy-data/grocy.db)
+      purpose: Local SQLite Grocy ERP database storing products, stock batches, shopping lists, recipes, meal plans, chores, tasks, batteries, and user settings
+      expected_size_band: A few MB to hundreds of MB depending on household history
+    - path_pattern: Electron userData within the Nimi host profile (grocy-data/storage/)
+      purpose: Local product photos, recipe images, equipment manuals, and view cache
+      expected_size_band: A few MB to several GB depending on uploaded photos and manuals
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4444
-  web:
-    command: pnpm run dev:web
-    local_port: 4444
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/grocy-nimi-shell-win32-x64
+      runtime_entry: payload/grocy-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/grocy-nimi-shell-darwin-arm64
+      runtime_entry: payload/grocy-nimi-shell.app/Contents/MacOS/grocy-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []

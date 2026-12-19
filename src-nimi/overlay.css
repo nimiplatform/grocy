@@ -1,0 +1,271 @@
+.grocy-ai-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 1040;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 15px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.2);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.grocy-ai-fab:hover {
+  background: #1e40af;
+  transform: translateY(-1px);
+}
+
+.grocy-ai-backdrop[hidden] {
+  display: none;
+}
+
+.grocy-ai-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1060;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.grocy-ai-panel {
+  width: min(680px, 100%);
+  max-height: 86vh;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 12px;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body.night-mode .grocy-ai-panel {
+  background: #1e293b;
+  color: #f1f5f9;
+}
+
+.grocy-ai-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.grocy-ai-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.grocy-ai-subtitle {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+body.night-mode .grocy-ai-subtitle {
+  color: #94a3b8;
+}
+
+.grocy-ai-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.grocy-ai-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.grocy-ai-summary {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.14);
+  font-size: 12.5px;
+}
+
+.grocy-ai-summary-head {
+  font-weight: 600;
+}
+
+.grocy-ai-summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.grocy-ai-summary-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(29, 78, 216, 0.12);
+  color: #1d4ed8;
+  font-size: 12px;
+}
+
+body.night-mode .grocy-ai-summary-tag {
+  background: rgba(96, 165, 250, 0.2);
+  color: #bfdbfe;
+}
+
+.grocy-ai-summary-empty {
+  margin-top: 6px;
+  opacity: 0.8;
+}
+
+.grocy-ai-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.grocy-ai-chip {
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.grocy-ai-chip:hover {
+  border-color: #1d4ed8;
+}
+
+.grocy-ai-input {
+  width: 100%;
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  font-family: inherit;
+  background: transparent;
+  color: inherit;
+  resize: vertical;
+}
+
+.grocy-ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.grocy-ai-btn {
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.grocy-ai-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.grocy-ai-btn-primary {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.grocy-ai-btn-secondary {
+  background: transparent;
+  border-color: rgba(148, 163, 184, 0.5);
+  color: inherit;
+}
+
+.grocy-ai-btn-small {
+  background: #0f766e;
+  color: #ffffff;
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.grocy-ai-notice {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(234, 179, 8, 0.16);
+  font-size: 12.5px;
+}
+
+.grocy-ai-notice-error {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+}
+
+body.night-mode .grocy-ai-notice-error {
+  color: #fecaca;
+}
+
+.grocy-ai-output {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.05);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+body.night-mode .grocy-ai-output {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.grocy-ai-shopping {
+  border-top: 1px solid rgba(148, 163, 184, 0.25);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.grocy-ai-shopping-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.grocy-ai-shopping-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.grocy-ai-mealie-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.grocy-ai-mealie-status {
+  font-size: 12.5px;
+  opacity: 0.85;
+}
