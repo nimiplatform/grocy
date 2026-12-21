@@ -1,3 +1,4 @@
+import { getNimiShell } from '@nimiplatform/app-shell';
 import {
   addImportedMealieRecipeToShoppingList,
   addShoppingNoteToGrocy,
@@ -184,6 +185,18 @@ function mountAiKitchenModal(): void {
     }
   };
 
+  const setNotice = (message: string | null, isError = false) => {
+    if (!message) {
+      noticeBox.hidden = true;
+      noticeBox.textContent = '';
+      noticeBox.classList.remove('grocy-ai-notice-error');
+      return;
+    }
+    noticeBox.hidden = false;
+    noticeBox.textContent = message;
+    noticeBox.classList.toggle('grocy-ai-notice-error', isError);
+  };
+
   const resetMealieHandoffState = () => {
     activeImportedMealieTargetRef = '';
     activeImportedMealieRecipeId = '';
@@ -192,9 +205,32 @@ function mountAiKitchenModal(): void {
     importedHeader.textContent = '';
     planStatus.textContent = '';
     shopStatus.textContent = '';
+    shopListSelect.replaceChildren();
     planMealieBtn.disabled = false;
     shopMealieBtn.disabled = false;
   };
+
+  const clearAccountScopedAiState = () => {
+    activeAbort?.abort();
+    activeAbort = null;
+    latestGeneratedText = '';
+    promptInput.value = '';
+    outputBox.hidden = true;
+    outputBox.textContent = '';
+    shoppingSection.hidden = true;
+    shoppingSection.replaceChildren();
+    mealieRow.hidden = true;
+    mealieStatus.textContent = '';
+    resetMealieHandoffState();
+    setNotice(null);
+  };
+
+  const shellEl = getNimiShell();
+  shellEl?.addEventListener('nimi:scope-change', (event) => {
+    if (!event.detail.retained) {
+      clearAccountScopedAiState();
+    }
+  });
 
   const presetPrompts = [
     {
@@ -220,18 +256,6 @@ function mountAiKitchenModal(): void {
     });
     presetsRow.append(chip);
   }
-
-  const setNotice = (message: string | null, isError = false) => {
-    if (!message) {
-      noticeBox.hidden = true;
-      noticeBox.textContent = '';
-      noticeBox.classList.remove('grocy-ai-notice-error');
-      return;
-    }
-    noticeBox.hidden = false;
-    noticeBox.textContent = message;
-    noticeBox.classList.toggle('grocy-ai-notice-error', isError);
-  };
 
   const renderStockSummary = (snapshot: GrocyPantrySnapshot) => {
     stockSummaryBox.replaceChildren();

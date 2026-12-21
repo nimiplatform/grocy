@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,21 +27,41 @@ const MIME_TYPES = {
   '.png': 'image/png',
 };
 
+const realDistRendererDir = realpathSync(distRendererDir);
+
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', 'http://127.0.0.1:4444');
-  const pathname = reqUrl.pathname === '/' ? '/index.html' : decodeURIComponent(reqUrl.pathname);
-  const candidate = path.resolve(distRendererDir, `.${pathname}`);
-  const within = process.platform === 'win32'
-    ? candidate.toLowerCase().startsWith(`${distRendererDir.toLowerCase()}${path.sep}`)
-    : candidate.startsWith(`${distRendererDir}${path.sep}`);
-  if (!within || !existsSync(candidate) || !statSync(candidate).isFile()) {
+  let pathname;
+  try {
+    pathname = reqUrl.pathname === '/' ? '/index.html' : decodeURIComponent(reqUrl.pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+  if (pathname.includes('\0') || pathname.includes('\\')) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+  const candidate = path.resolve(realDistRendererDir, `.${pathname}`);
+  let realCandidate;
+  try {
+    realCandidate = realpathSync(candidate);
+  } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not found');
     return;
   }
-  const ext = path.extname(candidate).toLowerCase();
+  const relative = path.relative(realDistRendererDir, realCandidate);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !existsSync(realCandidate) || !statSync(realCandidate).isFile()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+    return;
+  }
+  const ext = path.extname(realCandidate).toLowerCase();
   res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-  createReadStream(candidate).pipe(res);
+  createReadStream(realCandidate).pipe(res);
 });
 
 server.listen(4444, '127.0.0.1', () => {

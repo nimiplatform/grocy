@@ -1,9 +1,16 @@
 import path from 'node:path';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain, Menu, net, protocol, session, webContents } from 'electron';
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
-import { GrocyBackend, isGrocyApiPath } from './backend.js';
+import type { NimiElectronAppBusinessServices } from '@nimiplatform/kit/shell/electron/main';
+import {
+  GrocyBackend,
+  isGrocyApiPath,
+  renderBackendErrorPageHtml,
+  resolveGrocyAppRoot,
+  resolveStaticFileInside,
+} from './backend.js';
 import { PantryCompanion } from './pantry-companion.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
@@ -50,8 +57,12 @@ const rendererUrl = developmentRendererUrl || productionRendererUrl;
 const allowedRendererUrls = [rendererUrl];
 
 let resettingRenderer = false;
+let resettingRendererPromise: Promise<void> | undefined;
 let quitting = false;
 let backend: GrocyBackend | undefined;
+let backendStartupError: string | null = null;
+let backendStartPromise: Promise<void> | undefined;
+let activeSessionServices: NimiElectronAppBusinessServices | undefined;
 let companion: PantryCompanion | undefined;
 
 app.setName('Grocy');
@@ -74,28 +85,65 @@ protocol.registerSchemesAsPrivileged([
   NIMI_ELECTRON_APP_ASSET_PROTOCOL_REGISTRATION,
 ]);
 
-function resolveStaticFileInside(baseDir: string, urlPathname: string): string | null {
-  let decoded: string;
+function startCompanionIfReady(): void {
+  companion?.stop();
+  companion = undefined;
+  if (!activeSessionServices || !backend || backendStartupError || quitting) {
+    return;
+  }
+  const nextCompanion = new PantryCompanion(activeSessionServices.integration, backend);
+  companion = nextCompanion;
+  void nextCompanion.serve().catch((error: unknown) => {
+    process.stderr.write(`[grocy-pantry-companion] ${error instanceof Error ? error.message : 'Unavailable'}\n`);
+  });
+}
+
+async function startGrocyBackend(): Promise<void> {
+  if (backendStartPromise) {
+    return backendStartPromise;
+  }
+  const task = (async () => {
+    companion?.stop();
+    companion = undefined;
+    backend?.stop();
+    backend = undefined;
+    backendStartupError = null;
+
+    const nextBackend = new GrocyBackend({
+      appRoot,
+      userDataDir: app.getPath('userData'),
+      packaged: IS_PRODUCTION_BUNDLE,
+      injectNimiOverlay: true,
+    });
+    backend = nextBackend;
+
+    try {
+      const { systemInfo } = await nextBackend.waitForReady();
+      if (backend !== nextBackend || quitting) {
+        nextBackend.stop();
+        return;
+      }
+      process.stdout.write(
+        `[grocy-backend] Ready: Grocy ${systemInfo.grocy_version.Version} (PHP ${systemInfo.php_version}, SQLite ${systemInfo.sqlite_version})\n`,
+      );
+      startCompanionIfReady();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`[grocy-backend] ${message}\n`);
+      nextBackend.stop();
+      if (backend === nextBackend) {
+        backend = undefined;
+        backendStartupError = message;
+      }
+    }
+  })();
+  backendStartPromise = task;
   try {
-    decoded = decodeURIComponent(urlPathname);
-  } catch {
-    return null;
-  }
-  if (decoded.includes('\0') || decoded.toLowerCase().endsWith('.php')) {
-    return null;
-  }
-  const resolved = path.resolve(baseDir, `.${decoded}`);
-  const normalizedBase = path.resolve(baseDir);
-  const within = process.platform === 'win32'
-    ? resolved.toLowerCase().startsWith(`${normalizedBase.toLowerCase()}${path.sep}`)
-    : resolved.startsWith(`${normalizedBase}${path.sep}`);
-  if (!within || !existsSync(resolved)) {
-    return null;
-  }
-  try {
-    return statSync(resolved).isFile() ? resolved : null;
-  } catch {
-    return null;
+    await task;
+  } finally {
+    if (backendStartPromise === task) {
+      backendStartPromise = undefined;
+    }
   }
 }
 
@@ -104,20 +152,36 @@ void app.whenReady().then(async () => {
     app.dock?.setIcon(windowIcon);
   }
 
-  backend = new GrocyBackend({
-    appRoot,
-    userDataDir: app.getPath('userData'),
-    packaged: IS_PRODUCTION_BUNDLE,
-    injectNimiOverlay: true,
-  });
-  void backend.waitForReady().then(
-    ({ systemInfo }) => {
-      process.stdout.write(`[grocy-backend] Ready: Grocy ${systemInfo.grocy_version.Version} (PHP ${systemInfo.php_version}, SQLite ${systemInfo.sqlite_version})\n`);
-    },
-    (error: unknown) => {
-      process.stderr.write(`[grocy-backend] ${error instanceof Error ? error.message : String(error)}\n`);
-    },
-  );
+  const phpErrorLogPath = path.join(app.getPath('userData'), 'grocy-data', 'php-errors.log');
+  const makeBackendErrorResponse = (pathname: string, message: string): Response => {
+    if (isGrocyApiPath(pathname)) {
+      return Response.json(
+        { error_message: message },
+        {
+          status: 503,
+          headers: {
+            'content-security-policy': "sandbox; default-src 'none'",
+            'x-content-type-options': 'nosniff',
+          },
+        },
+      );
+    }
+    return new Response(
+      renderBackendErrorPageHtml({
+        message,
+        logPath: phpErrorLogPath,
+      }),
+      {
+        status: 503,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'no-store',
+        },
+      },
+    );
+  };
 
   registerNimiElectronAppBridge({
     chromeHost,
@@ -126,31 +190,40 @@ void app.whenReady().then(async () => {
     assetMediaPlatform: { protocol, webRequest: session.defaultSession.webRequest, webContents },
     ipcMain,
     onSessionReady: (services) => {
-      companion?.stop();
-      if (!backend) {
-        return;
-      }
-      const nextCompanion = new PantryCompanion(services.integration, backend);
-      companion = nextCompanion;
-      void nextCompanion.serve().catch((error: unknown) => {
-        process.stderr.write(`[grocy-pantry-companion] ${error instanceof Error ? error.message : 'Unavailable'}\n`);
-      });
+      activeSessionServices = services;
+      startCompanionIfReady();
     },
     onSessionInvalidated: () => {
       companion?.stop();
       companion = undefined;
-      resetAccountScopedRenderer();
+      activeSessionServices = undefined;
+      void resetAccountScopedRenderer();
     },
   });
 
   const renderer = new URL(rendererUrl);
   const overlayBaseDir = path.join(appRoot, 'dist', 'renderer');
-  const grocyPublicDir = backend.getPublicDir();
+  const grocyPublicDir = path.join(resolveGrocyAppRoot(appRoot, IS_PRODUCTION_BUNDLE), 'public');
 
   protocol.handle(renderer.protocol.slice(0, -1), async (request) => {
     const url = new URL(request.url);
     if (url.host !== renderer.host) {
       return new Response(null, { status: 403 });
+    }
+
+    if (url.pathname === '/_nimi/retry-backend') {
+      if (request.method !== 'POST') {
+        return new Response(null, { status: 405 });
+      }
+      const origin = request.headers.get('origin');
+      if ((origin && origin !== renderer.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
+        return new Response(null, { status: 403 });
+      }
+      await startGrocyBackend();
+      return new Response(null, {
+        status: 303,
+        headers: { location: `${renderer.origin}/` },
+      });
     }
 
     // Serve our on-demand Nimi overlay bundle under /_nimi/*
@@ -181,25 +254,26 @@ void app.whenReady().then(async () => {
       }
     }
 
-    if (!backend) {
-      return Response.json(
-        { error_message: 'Grocy local PHP + SQLite service is not running.' },
-        { status: 503 },
+    if (!backend || backendStartupError) {
+      return makeBackendErrorResponse(
+        url.pathname,
+        backendStartupError || 'Grocy local PHP + SQLite service is not running.',
       );
     }
 
     try {
       return await backend.proxyRequest(url.pathname, url.search, request, renderer.origin);
     } catch (error) {
-      process.stderr.write(`[grocy-proxy] ${error instanceof Error ? error.message : String(error)}\n`);
-      return Response.json(
-        { error_message: 'Grocy local PHP + SQLite service is starting or temporarily unavailable.' },
-        { status: 503 },
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`[grocy-proxy] ${message}\n`);
+      return makeBackendErrorResponse(
+        url.pathname,
+        `Grocy local PHP + SQLite service is temporarily unavailable: ${message}`,
       );
     }
   });
 
-  await backend.waitForReady();
+  await startGrocyBackend();
   await createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -216,28 +290,44 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  activeSessionServices = undefined;
   companion?.stop();
   companion = undefined;
   backend?.stop();
   backend = undefined;
 });
 
-function resetAccountScopedRenderer(): void {
+async function resetAccountScopedRenderer(): Promise<void> {
+  if (quitting) {
+    return;
+  }
+  if (resettingRendererPromise) {
+    return resettingRendererPromise;
+  }
   const windows = BrowserWindow.getAllWindows();
-  if (quitting || windows.length === 0) {
+  if (windows.length === 0) {
     return;
   }
   resettingRenderer = true;
-  try {
-    for (const win of windows) {
-      win.destroy();
-    }
-    void createMainWindow().catch((error: unknown) => {
+  const task = (async () => {
+    try {
+      for (const win of windows) {
+        if (!win.isDestroyed()) {
+          win.destroy();
+        }
+      }
+      if (!quitting) {
+        await createMainWindow();
+      }
+    } catch (error: unknown) {
       process.stderr.write(`[nimi-app-session-reset] ${error instanceof Error ? error.message : String(error)}\n`);
-    });
-  } finally {
-    resettingRenderer = false;
-  }
+    } finally {
+      resettingRenderer = false;
+      resettingRendererPromise = undefined;
+    }
+  })();
+  resettingRendererPromise = task;
+  return task;
 }
 
 async function createMainWindow(): Promise<void> {

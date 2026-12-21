@@ -40,18 +40,86 @@ if ($grocyRootReal === false)
 }
 
 $publicDir = realpath($grocyRootReal . DIRECTORY_SEPARATOR . 'public');
-$requestPath = parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-if (is_string($requestPath) && $requestPath !== '/' && $publicDir !== false)
+$rawUri = (string)($_SERVER['REQUEST_URI'] ?? '/');
+$rawPath = $rawUri;
+$queryPos = strpos($rawPath, '?');
+if ($queryPos !== false)
 {
-	$decodedPath = rawurldecode($requestPath);
-	if (strpos($decodedPath, "\0") === false && !str_ends_with(strtolower($decodedPath), '.php'))
+	$rawPath = substr($rawPath, 0, $queryPos);
+}
+$hashPos = strpos($rawPath, '#');
+if ($hashPos !== false)
+{
+	$rawPath = substr($rawPath, 0, $hashPos);
+}
+
+$decodedPath = rawurldecode($rawPath);
+$rawLower = strtolower($rawPath);
+if (
+	strpos($decodedPath, "\0") !== false
+	|| strpos($decodedPath, '\\') !== false
+	|| strpos($rawLower, '%5c') !== false
+	|| strpos($decodedPath, '::') !== false
+	|| preg_match('#(^|/)\.\.(/|$)#', $decodedPath) === 1
+)
+{
+	http_response_code(400);
+	header('Content-Type: text/plain; charset=utf-8');
+	echo 'Bad Request';
+	exit;
+}
+
+if ($rawPath !== '' && $rawPath[0] === '/' && $rawPath !== '/' && $publicDir !== false)
+{
+	$segments = explode('/', ltrim($decodedPath, '/'));
+	$segmentsSafe = count($segments) > 0;
+	foreach ($segments as $segment)
 	{
-		$candidate = realpath($publicDir . DIRECTORY_SEPARATOR . ltrim($decodedPath, '/'));
+		if (
+			$segment === ''
+			|| $segment === '.'
+			|| $segment === '..'
+			|| str_starts_with($segment, '.')
+			|| str_contains($segment, ':')
+			|| str_ends_with($segment, '.')
+			|| str_ends_with($segment, ' ')
+		)
+		{
+			$segmentsSafe = false;
+			break;
+		}
+	}
+
+	if ($segmentsSafe)
+	{
+		$expectedPath = $publicDir . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $segments);
+		$candidate = realpath($expectedPath);
 		$prefix = $publicDir . DIRECTORY_SEPARATOR;
-		$withinPublic = PHP_OS_FAMILY === 'Windows'
-			? stripos((string)$candidate, $prefix) === 0
-			: str_starts_with((string)$candidate, $prefix);
-		if ($candidate !== false && is_file($candidate) && $withinPublic)
+		$withinPublic = $candidate !== false && (
+			PHP_OS_FAMILY === 'Windows'
+				? stripos($candidate, $prefix) === 0
+				: str_starts_with($candidate, $prefix)
+		);
+		$canonicalMatches = $candidate !== false && (
+			PHP_OS_FAMILY === 'Windows'
+				? strcasecmp($candidate, $expectedPath) === 0
+				: $candidate === $expectedPath
+		);
+		$blockedExtensions = [
+			'php', 'phtml', 'phar', 'php5', 'php7', 'php8', 'inc',
+			'htaccess', 'htpasswd', 'ini', 'db', 'sqlite', 'sqlite3',
+			'sql', 'log', 'env', 'sh', 'bat', 'cmd', 'exe', 'dll',
+		];
+		$candidateExt = $candidate !== false ? strtolower(pathinfo($candidate, PATHINFO_EXTENSION)) : '';
+		$candidateBase = $candidate !== false ? basename($candidate) : '';
+		if (
+			$candidate !== false
+			&& $withinPublic
+			&& $canonicalMatches
+			&& is_file($candidate)
+			&& !str_starts_with($candidateBase, '.')
+			&& !in_array($candidateExt, $blockedExtensions, true)
+		)
 		{
 			return false;
 		}
@@ -65,6 +133,20 @@ if (!is_string($datapath) || trim($datapath) === '')
 	http_response_code(500);
 	echo 'Unable to run Grocy: GROCY_DATAPATH is not configured.';
 	exit;
+}
+$datapathReal = realpath($datapath);
+if ($publicDir !== false && $datapathReal !== false)
+{
+	$publicPrefix = $publicDir . DIRECTORY_SEPARATOR;
+	$datapathInsidePublic = PHP_OS_FAMILY === 'Windows'
+		? (strcasecmp($datapathReal, $publicDir) === 0 || stripos($datapathReal, $publicPrefix) === 0)
+		: ($datapathReal === $publicDir || str_starts_with($datapathReal, $publicPrefix));
+	if ($datapathInsidePublic)
+	{
+		http_response_code(500);
+		echo 'Unable to run Grocy: GROCY_DATAPATH must not reside inside public/.';
+		exit;
+	}
 }
 define('GROCY_DATAPATH', rtrim(str_replace('\\', '/', $datapath), '/'));
 

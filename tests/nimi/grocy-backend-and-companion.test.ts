@@ -1,10 +1,17 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { GrocyBackend } from '../../src-electron/backend.js';
+import {
+  GrocyBackend,
+  buildPhpIniContent,
+  renderBackendErrorPageHtml,
+  resolvePhpBinaryPath,
+  resolveStaticFileInside,
+} from '../../src-electron/backend.js';
 import {
   GROCY_PANTRY_INTEGRATION_ID,
   PANTRY_OPERATIONS,
@@ -31,6 +38,12 @@ describe('Real Upstream Grocy PHP + SQLite Backend & Pantry Companion', () => {
   let dataDir: string;
 
   beforeAll(async () => {
+    const composerAutoload = path.join(appRoot, 'packages', 'autoload.php');
+    if (!existsSync(composerAutoload)) {
+      throw new Error(
+        `Missing Grocy Composer artifacts at ${composerAutoload} (composer.json uses vendor-dir "packages"). Run "pnpm run build:grocy-runtime" (or "composer install --no-dev") before running tests.`,
+      );
+    }
     tempUserDataDir = await mkdtemp(path.join(os.tmpdir(), 'grocy-nimi-test-'));
     backend = new GrocyBackend({
       appRoot,
@@ -201,6 +214,131 @@ describe('Real Upstream Grocy PHP + SQLite Backend & Pantry Companion', () => {
     await expect(
       companion.executeOperation('pantry.list_stock', JSON.stringify({ unexpected: true }), signal),
     ).rejects.toThrow('PANTRY_INVALID_INPUT');
+
+    // 9. Verify canceled and duplicate consume_stock calls NEVER double-deduct inventory
+    let consumePollCount = 0;
+    let resolveDuplicateTestDone!: () => void;
+    const duplicateTestDone = new Promise<void>((resolve) => {
+      resolveDuplicateTestDone = resolve;
+    });
+    const consumeComplete = vi.fn().mockImplementation(async () => {
+      resolveDuplicateTestDone();
+      return {};
+    });
+    const dedupIntegration: PantryIntegrationClient = {
+      registerProvider: vi.fn().mockResolvedValue({ targetRef: 'target:grocy-dedup-1' }),
+      unregisterProvider: vi.fn().mockResolvedValue({}),
+      completeProvider: consumeComplete,
+      pollProvider: vi.fn().mockImplementation(async () => {
+        consumePollCount += 1;
+        if (consumePollCount === 1) {
+          // One canceled call (must deduct 0) + one real call
+          return {
+            calls: [
+              {
+                callId: 'consume-canceled-1',
+                targetRef: 'target:grocy-dedup-1',
+                consumerRef: 'consumer:mealie',
+                operation: 'pantry.consume_stock',
+                inputJson: JSON.stringify({ product_id: productId, amount: 1 }),
+              },
+              {
+                callId: 'consume-once-1',
+                targetRef: 'target:grocy-dedup-1',
+                consumerRef: 'consumer:mealie',
+                operation: 'pantry.consume_stock',
+                inputJson: JSON.stringify({ product_id: productId, amount: 1 }),
+              },
+            ],
+            canceledCallIds: ['consume-canceled-1'],
+          };
+        }
+        if (consumePollCount === 2) {
+          await duplicateTestDone;
+          // Re-deliver the exact same callId — must NOT deduct a second time!
+          return {
+            calls: [
+              {
+                callId: 'consume-once-1',
+                targetRef: 'target:grocy-dedup-1',
+                consumerRef: 'consumer:mealie',
+                operation: 'pantry.consume_stock',
+                inputJson: JSON.stringify({ product_id: productId, amount: 1 }),
+              },
+            ],
+            canceledCallIds: [],
+          };
+        }
+        dedupCompanion.stop();
+        return { calls: [], canceledCallIds: [] };
+      }),
+    };
+    const dedupCompanion = new PantryCompanion(dedupIntegration, backend);
+    await dedupCompanion.serve();
+
+    expect(consumeComplete).toHaveBeenCalledTimes(1);
+    expect(consumeComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: 'consume-once-1', errorCode: '' }),
+    );
+    const stockAfterDedup = (await companion.executeOperation('pantry.list_stock', '{}', signal)) as {
+      items: Array<{ product_id: number; amount: number }>;
+    };
+    // Started at 3 -> consumed 1 in step 7 -> consumed 1 in step 9 (canceled + duplicate ignored) -> 1 remaining
+    expect(stockAfterDedup.items.find((item) => item.product_id === productId)?.amount).toBe(1);
+  });
+
+  it('persists SQLite stock and shopping list cleanly across backend stop and reopen', async () => {
+    backend.stop();
+    const reopenedBackend = new GrocyBackend({
+      appRoot,
+      userDataDir: tempUserDataDir,
+      packaged: false,
+      injectNimiOverlay: false,
+    });
+    backend = reopenedBackend;
+    const reopenedState = await reopenedBackend.waitForReady();
+    readyPort = reopenedState.port;
+    dataDir = reopenedState.dataDir;
+
+    const stockResp = await reopenedBackend.apiRequest('/api/stock');
+    expect(stockResp.status).toBe(200);
+    const stockRows = (await stockResp.json()) as Array<{ amount?: unknown; product?: { name?: string } }>;
+    const oatMilk = stockRows.find((row) => row.product?.name === 'Organic Oat Milk');
+    expect(oatMilk).toBeDefined();
+    expect(Number(oatMilk?.amount)).toBe(1);
+
+    const shopResp = await reopenedBackend.apiRequest('/api/objects/shopping_list');
+    expect(shopResp.status).toBe(200);
+    const shopItems = (await shopResp.json()) as Array<{ note?: string; amount?: unknown }>;
+    expect(shopItems.some((item) => item.note === 'Fresh Basil' && Number(item.amount) === 2)).toBe(true);
+  });
+
+  it('blocks path traversal, backslash escape, and direct PHP/private-data static serving in grocy-router.php', async () => {
+    for (const badPath of [
+      '/..%5capp.php',
+      '/%5c..%5ccomposer.json',
+      '/css%2f..%2f..%2fcomposer.json',
+      '/css/app.css::$DATA',
+    ]) {
+      const resp = await backend.apiRequest(badPath);
+      expect(resp.status).toBe(400);
+      const body = await resp.text();
+      expect(body).not.toContain('"vendor-dir"');
+      expect(body).not.toContain('<?php');
+    }
+
+    for (const collapsedPath of ['/../composer.json', '/%2e%2e/composer.json']) {
+      const resp = await backend.apiRequest(collapsedPath);
+      expect([400, 404]).toContain(resp.status);
+      expect(await resp.text()).not.toContain('"vendor-dir"');
+    }
+
+    for (const blockedPhpPath of ['/index.php', '/index.php.', '/index.php%20']) {
+      const resp = await backend.apiRequest(blockedPhpPath);
+      expect(resp.status).not.toBe(200);
+      const body = await resp.text();
+      expect(body).not.toContain('<?php');
+    }
   });
 
   it('registers io.github.nimiplatform.grocy.pantry.v1 with strict retryPolicy none and supportsCancel false', async () => {
@@ -298,5 +436,122 @@ describe('AI Kitchen Assistant Helpers', () => {
       { name: 'Blueberries', amount: 1 },
       { name: 'Maple Syrup', amount: 1 },
     ]);
+  });
+});
+
+describe('Packaging, Path Containment, Startup Error UX, and Session Invalidation Guards', () => {
+  it('fails closed when packaged PHP binary or required Windows extension DLLs are missing', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'grocy-pkg-guard-'));
+    try {
+      expect(() => resolvePhpBinaryPath(appRoot, true, undefined, tempDir)).toThrow(
+        /Bundled Grocy PHP 8\.5 runtime was not found/u,
+      );
+      expect(() => resolvePhpBinaryPath(appRoot, false, path.join(tempDir, 'missing-php.exe'))).toThrow(
+        /Configured Grocy PHP binary was not found/u,
+      );
+
+      const fakePhpDir = path.join(tempDir, 'php');
+      const fakeExtDir = path.join(fakePhpDir, 'ext');
+      await mkdir(fakeExtDir, { recursive: true });
+      const fakePhpExe = path.join(fakePhpDir, 'php.exe');
+      await writeFile(fakePhpExe, 'stub', 'utf8');
+      await writeFile(path.join(fakeExtDir, 'php_pdo_sqlite.dll'), 'stub', 'utf8');
+
+      expect(() => buildPhpIniContent(fakePhpExe, tempDir, { packaged: true })).toThrow(
+        /missing required extension DLL\(s\).*php_fileinfo\.dll/u,
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing Composer packages and missing PHP binaries with actionable startup errors and renders an escaped error page', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'grocy-err-ux-'));
+    try {
+      const missingComposerBackend = new GrocyBackend({
+        appRoot: tempDir,
+        userDataDir: tempDir,
+        packaged: false,
+      });
+      await expect(missingComposerBackend.waitForReady()).rejects.toThrow(
+        /packages[\\/]autoload\.php.*build:grocy-runtime/u,
+      );
+      missingComposerBackend.stop();
+
+      const missingPhpBackend = new GrocyBackend({
+        appRoot,
+        userDataDir: tempDir,
+        packaged: false,
+        phpBin: path.join(tempDir, 'nope-php.exe'),
+      });
+      await expect(missingPhpBackend.waitForReady()).rejects.toThrow(
+        /Configured Grocy PHP binary was not found/u,
+      );
+      missingPhpBackend.stop();
+
+      const html = renderBackendErrorPageHtml({
+        message: '<script>alert("xss")</script> Missing php_intl.dll',
+        logPath: 'C:\\Users\\demo\\grocy-data\\php-errors.log',
+      });
+      expect(html).toContain('role="alert"');
+      expect(html).toContain('action="/_nimi/retry-backend"');
+      expect(html).toContain('Retry Startup');
+      expect(html).toContain('grocy.db');
+      expect(html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; Missing php_intl.dll');
+      expect(html).not.toContain('<script>');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces canonical static file containment and blocks traversal, PHP files, dotfiles, and symlink escapes', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'grocy-static-guard-'));
+    try {
+      const publicDir = path.join(tempDir, 'public');
+      const secretDir = path.join(tempDir, 'grocy-data');
+      await mkdir(path.join(publicDir, 'css'), { recursive: true });
+      await mkdir(secretDir, { recursive: true });
+      const cssFile = path.join(publicDir, 'css', 'app.css');
+      const phpFile = path.join(publicDir, 'index.php');
+      const dotFile = path.join(publicDir, '.htaccess');
+      const secretDb = path.join(secretDir, 'grocy.db');
+      await writeFile(cssFile, 'body {}', 'utf8');
+      await writeFile(phpFile, '<?php echo 1;', 'utf8');
+      await writeFile(dotFile, 'Deny from all', 'utf8');
+      await writeFile(secretDb, 'sqlite-secret', 'utf8');
+
+      expect(resolveStaticFileInside(publicDir, '/css/app.css')).toBeTruthy();
+      expect(resolveStaticFileInside(publicDir, '/../grocy-data/grocy.db')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/%2e%2e/grocy-data/grocy.db')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/..\\grocy-data\\grocy.db')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/index.php')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/index.php.')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/index.php%20')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/.htaccess')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/css/app.css%00.png')).toBeNull();
+      expect(resolveStaticFileInside(publicDir, '/css/app.css::$DATA')).toBeNull();
+
+      // Test symlink escape if permitted on the current OS
+      const linkPath = path.join(publicDir, 'css', 'escape.css');
+      let symlinkCreated = false;
+      try {
+        await symlink(secretDb, linkPath);
+        symlinkCreated = true;
+      } catch {
+        // Windows without Developer Mode may disallow unprivileged file symlinks.
+      }
+      if (symlinkCreated) {
+        expect(resolveStaticFileInside(publicDir, '/css/escape.css')).toBeNull();
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resets renderer unconditionally on session invalidation without relying on cause.retryable', async () => {
+    const mainSource = await readFile(path.join(appRoot, 'src-electron', 'main.ts'), 'utf8');
+    expect(mainSource).toContain('onSessionInvalidated: () => {');
+    expect(mainSource).toContain('void resetAccountScopedRenderer();');
+    expect(mainSource).not.toContain('retryable');
   });
 });

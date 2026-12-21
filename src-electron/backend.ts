@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -41,7 +41,7 @@ const FORWARDED_REQUEST_HEADERS = [
   'grocy-api-key',
 ] as const;
 
-const REQUIRED_WINDOWS_EXTENSIONS = [
+export const REQUIRED_WINDOWS_EXTENSIONS = [
   'fileinfo',
   'gd',
   'intl',
@@ -53,8 +53,165 @@ const REQUIRED_WINDOWS_EXTENSIONS = [
   'zip',
 ] as const;
 
+const BLOCKED_STATIC_EXTENSIONS = new Set([
+  '.php',
+  '.phtml',
+  '.phar',
+  '.php5',
+  '.php7',
+  '.php8',
+  '.inc',
+  '.htaccess',
+  '.htpasswd',
+  '.ini',
+  '.db',
+  '.sqlite',
+  '.sqlite3',
+  '.sql',
+  '.log',
+  '.env',
+  '.sh',
+  '.bat',
+  '.cmd',
+  '.exe',
+  '.dll',
+]);
+
 export function isGrocyApiPath(pathname: string): boolean {
   return pathname.startsWith('/api/');
+}
+
+export function resolveStaticFileInside(baseDir: string, urlPathname: string): string | null {
+  if (!urlPathname.startsWith('/') || urlPathname === '/') {
+    return null;
+  }
+  const rawLower = urlPathname.toLowerCase();
+  if (rawLower.includes('%5c') || rawLower.includes('%00')) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\') || decoded.includes(':')) {
+    return null;
+  }
+  const segments = decoded.slice(1).split('/');
+  if (segments.length === 0) {
+    return null;
+  }
+  for (const segment of segments) {
+    if (
+      !segment
+      || segment === '.'
+      || segment === '..'
+      || segment.startsWith('.')
+      || segment.endsWith('.')
+      || segment.endsWith(' ')
+    ) {
+      return null;
+    }
+  }
+
+  let realBase: string;
+  try {
+    realBase = realpathSync(baseDir);
+  } catch {
+    return null;
+  }
+
+  const candidate = path.join(realBase, ...segments);
+  let realCandidate: string;
+  try {
+    realCandidate = realpathSync(candidate);
+  } catch {
+    return null;
+  }
+
+  const relative = path.relative(realBase, realCandidate);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+
+  const baseName = path.basename(realCandidate);
+  const ext = path.extname(realCandidate).toLowerCase();
+  if (baseName.startsWith('.') || BLOCKED_STATIC_EXTENSIONS.has(ext)) {
+    return null;
+  }
+
+  try {
+    return statSync(realCandidate).isFile() ? realCandidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;')
+    .replace(/'/gu, '&#39;');
+}
+
+export function renderBackendErrorPageHtml(details: {
+  readonly title?: string;
+  readonly message: string;
+  readonly logPath?: string;
+  readonly retryPath?: string;
+}): string {
+  const title = details.title?.trim() || 'Grocy local service could not start';
+  const message = details.message.trim() || 'Grocy local PHP + SQLite service is currently unavailable.';
+  const retryPath = details.retryPath?.trim() || '/_nimi/retry-backend';
+  const logBlock = details.logPath
+    ? `<p class="meta">PHP error log: <code>${escapeHtml(details.logPath)}</code></p>`
+    : '';
+
+  return [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${escapeHtml(title)} — Grocy</title>`,
+    '<style>',
+    ':root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }',
+    'body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f8fafc; color: #0f172a; }',
+    '.card { width: min(640px, 100%); background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px 28px; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08); }',
+    'h1 { margin: 0 0 12px; font-size: 20px; line-height: 1.3; }',
+    'p { margin: 0 0 12px; line-height: 1.5; font-size: 14px; }',
+    'pre { margin: 0 0 16px; padding: 12px; border-radius: 8px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; white-space: pre-wrap; word-break: break-word; font-size: 13px; }',
+    '.meta { color: #475569; font-size: 13px; }',
+    'code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }',
+    '.actions { display: flex; gap: 10px; margin-top: 16px; }',
+    'button { border: 0; border-radius: 8px; padding: 9px 16px; font-size: 14px; font-weight: 600; background: #1d4ed8; color: #ffffff; cursor: pointer; }',
+    'button:hover { background: #1e40af; }',
+    '@media (prefers-color-scheme: dark) {',
+    '  body { background: #0f172a; color: #f1f5f9; }',
+    '  .card { background: #1e293b; border-color: #334155; }',
+    '  pre { background: #450a0a; color: #fecaca; border-color: #7f1d1d; }',
+    '  .meta { color: #94a3b8; }',
+    '}',
+    '</style>',
+    '</head>',
+    '<body>',
+    '<main class="card" role="alert">',
+    `<h1>${escapeHtml(title)}</h1>`,
+    '<p>Grocy could not start its local embedded PHP + SQLite service. Your existing local household database (<code>grocy.db</code>) has not been modified or removed.</p>',
+    `<pre>${escapeHtml(message)}</pre>`,
+    logBlock,
+    '<p class="meta">Check that the bundled PHP 8.5 runtime and required extensions are intact, or retry starting the local service below.</p>',
+    `<form class="actions" method="post" action="${escapeHtml(retryPath)}">`,
+    '<button type="submit">Retry Startup</button>',
+    '</form>',
+    '</main>',
+    '</body>',
+    '</html>',
+    '',
+  ].join('\n');
 }
 
 function toPosixPath(value: string): string {
@@ -65,26 +222,55 @@ function escapeIniValue(value: string): string {
   return value.replace(/\\/gu, '/').replace(/"/gu, '\\"');
 }
 
-export function resolvePhpBinaryPath(appRoot: string, packaged: boolean, explicitBin?: string): string {
-  if (explicitBin && existsSync(explicitBin)) {
-    return explicitBin;
+export function resolvePhpBinaryPath(
+  appRoot: string,
+  packaged: boolean,
+  explicitBin?: string,
+  resourcesPath = process.resourcesPath,
+): string {
+  if (explicitBin !== undefined) {
+    const trimmed = explicitBin.trim();
+    if (!trimmed || !existsSync(trimmed)) {
+      throw new Error(`Configured Grocy PHP binary was not found at ${trimmed || '(empty path)'}.`);
+    }
+    return trimmed;
   }
   const envBin = process.env.GROCY_PHP_BIN?.trim();
-  if (envBin && existsSync(envBin)) {
+  if (envBin) {
+    if (!existsSync(envBin)) {
+      throw new Error(`GROCY_PHP_BIN points to a missing PHP binary: ${envBin}.`);
+    }
     return envBin;
   }
 
   const exeName = process.platform === 'win32' ? 'php.exe' : 'php';
   if (packaged) {
-    const bundled = path.join(process.resourcesPath, 'grocy-runtime', 'php', exeName);
-    if (existsSync(bundled)) {
-      return bundled;
+    const bundledRoot = path.join(resourcesPath, 'grocy-runtime', 'php');
+    const bundledCandidates = process.platform === 'win32'
+      ? [path.join(bundledRoot, 'php.exe')]
+      : [path.join(bundledRoot, 'php'), path.join(bundledRoot, 'bin', 'php')];
+    for (const candidate of bundledCandidates) {
+      if (existsSync(candidate)) {
+        return candidate;
+      }
     }
+    throw new Error(
+      `Bundled Grocy PHP 8.5 runtime was not found at ${bundledCandidates[0]}. Reinstall Grocy or rebuild this target with a self-contained PHP 8.5 runtime.`,
+    );
   }
 
-  const localBundled = path.join(appRoot, '.nimi', 'local', 'php', exeName);
-  if (existsSync(localBundled)) {
-    return localBundled;
+  const localCandidates = process.platform === 'win32'
+    ? [path.join(appRoot, '.nimi', 'local', 'php', 'php.exe')]
+    : [
+        path.join(appRoot, '.nimi', 'local', 'php-darwin-arm64', 'php'),
+        path.join(appRoot, '.nimi', 'local', 'php-darwin-arm64', 'bin', 'php'),
+        path.join(appRoot, '.nimi', 'local', 'php', 'php'),
+        path.join(appRoot, '.nimi', 'local', 'php', 'bin', 'php'),
+      ];
+  for (const localBundled of localCandidates) {
+    if (existsSync(localBundled)) {
+      return localBundled;
+    }
   }
 
   if (process.platform === 'win32') {
@@ -137,9 +323,13 @@ export function resolveGrocyRouterPath(appRoot: string, packaged: boolean): stri
   return path.join(appRoot, 'src-electron', 'grocy-router.php');
 }
 
-export function buildPhpIniContent(phpBin: string, dataDir: string): string {
+export function buildPhpIniContent(
+  phpBin: string,
+  dataDir: string,
+  options: { readonly packaged?: boolean } = {},
+): string {
   const phpDir = path.dirname(phpBin);
-  const extDir = path.join(phpDir, 'ext');
+  const isWindowsPhp = process.platform === 'win32' || phpBin.toLowerCase().endsWith('.exe');
   const lines = [
     '[PHP]',
     'engine = On',
@@ -155,12 +345,37 @@ export function buildPhpIniContent(phpBin: string, dataDir: string): string {
     'date.timezone = "UTC"',
   ];
 
-  if (existsSync(extDir)) {
-    lines.push(`extension_dir = "${escapeIniValue(extDir)}"`);
-    for (const ext of REQUIRED_WINDOWS_EXTENSIONS) {
-      const dllPath = path.join(extDir, `php_${ext}.dll`);
-      if (existsSync(dllPath)) {
-        lines.push(`extension=${ext}`);
+  if (isWindowsPhp) {
+    const extDir = path.join(phpDir, 'ext');
+    if (options.packaged && !existsSync(extDir)) {
+      throw new Error(`Bundled Windows PHP extensions directory is missing at ${extDir}.`);
+    }
+    if (existsSync(extDir)) {
+      const missing: string[] = [];
+      lines.push(`extension_dir = "${escapeIniValue(extDir)}"`);
+      for (const ext of REQUIRED_WINDOWS_EXTENSIONS) {
+        const dllName = `php_${ext}.dll`;
+        const dllPath = path.join(extDir, dllName);
+        if (existsSync(dllPath)) {
+          lines.push(`extension=${ext}`);
+        } else if (options.packaged) {
+          missing.push(dllName);
+        }
+      }
+      if (missing.length > 0) {
+        throw new Error(`Bundled Windows PHP is missing required extension DLL(s) in ${extDir}: ${missing.join(', ')}`);
+      }
+    }
+  } else {
+    const candidateExtDirs = [path.join(phpDir, 'ext'), path.join(phpDir, '..', 'ext')];
+    const extDir = candidateExtDirs.find((dir) => existsSync(dir));
+    if (extDir) {
+      const sharedExts = REQUIRED_WINDOWS_EXTENSIONS.filter((ext) => existsSync(path.join(extDir, `${ext}.so`)));
+      if (sharedExts.length > 0) {
+        lines.push(`extension_dir = "${escapeIniValue(extDir)}"`);
+        for (const ext of sharedExts) {
+          lines.push(`extension=${ext}.so`);
+        }
       }
     }
   }
@@ -280,7 +495,11 @@ export class GrocyBackend {
 
     const phpBin = resolvePhpBinaryPath(this.options.appRoot, this.options.packaged, this.options.phpBin);
     const phpIniPath = path.join(dataDir, 'php.ini');
-    await writeFile(phpIniPath, buildPhpIniContent(phpBin, dataDir), { encoding: 'utf8', mode: 0o600 });
+    await writeFile(
+      phpIniPath,
+      buildPhpIniContent(phpBin, dataDir, { packaged: this.options.packaged }),
+      { encoding: 'utf8', mode: 0o600 },
+    );
 
     return { dataDir, phpIniPath, phpBin };
   }
@@ -288,7 +507,18 @@ export class GrocyBackend {
   private async start(): Promise<GrocyReadyState> {
     const autoloadPath = path.join(this.grocyRoot, 'packages', 'autoload.php');
     if (!existsSync(autoloadPath)) {
-      throw new Error(`Upstream Grocy Composer packages not found at ${autoloadPath}. Run pnpm run build:grocy-runtime first.`);
+      throw new Error(
+        `Upstream Grocy Composer packages not found at ${autoloadPath} (Grocy composer.json uses vendor-dir "packages"). Run "pnpm run build:grocy-runtime" (or "composer install --no-dev") first.`,
+      );
+    }
+
+    if (this.options.packaged) {
+      const frontendAssetPath = path.join(this.publicDir, 'packages', 'jquery', 'dist', 'jquery.min.js');
+      if (!existsSync(frontendAssetPath)) {
+        throw new Error(
+          `Bundled Grocy frontend vendor assets not found at ${frontendAssetPath}. Rebuild the Grocy production package.`,
+        );
+      }
     }
 
     const routerPath = resolveGrocyRouterPath(this.options.appRoot, this.options.packaged);
@@ -302,6 +532,12 @@ export class GrocyBackend {
     const port = await allocateLoopbackPort();
     this.lifetime.signal.throwIfAborted();
 
+    const phpDir = path.dirname(phpBin);
+    const basePath = process.env.PATH ?? '';
+    const phpPathEnv = phpDir && phpDir !== '.'
+      ? (basePath ? `${phpDir}${path.delimiter}${basePath}` : phpDir)
+      : basePath;
+
     const phpEnv: Record<string, string | undefined> = {
       HOME: process.env.HOME,
       USERPROFILE: process.env.USERPROFILE,
@@ -309,7 +545,8 @@ export class GrocyBackend {
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
       TMPDIR: process.env.TMPDIR,
-      PATH: process.env.PATH,
+      PATH: phpPathEnv,
+      PHP_INI_SCAN_DIR: '',
       TZ: process.env.TZ,
       GROCY_APP_ROOT: this.grocyRoot,
       GROCY_DATAPATH: toPosixPath(dataDir),
@@ -321,7 +558,7 @@ export class GrocyBackend {
 
     const child = spawn(
       phpBin,
-      ['-c', phpIniPath, '-S', `127.0.0.1:${port}`, '-t', this.publicDir, routerPath],
+      ['-n', '-c', phpIniPath, '-S', `127.0.0.1:${port}`, '-t', this.publicDir, routerPath],
       {
         cwd: this.grocyRoot,
         stdio: 'pipe',
@@ -381,7 +618,13 @@ export class GrocyBackend {
           if (rootResp.ok) {
             migrated = true;
           } else {
-            lastError = `Grocy bootstrap GET / returned HTTP ${rootResp.status}`;
+            const detail = (await rootResp.text().catch(() => '')).trim().slice(0, 512);
+            if (rootResp.status === 500 && detail.startsWith('Unable to run Grocy:')) {
+              throw new Error(detail);
+            }
+            lastError = detail
+              ? `Grocy bootstrap GET / returned HTTP ${rootResp.status}: ${detail}`
+              : `Grocy bootstrap GET / returned HTTP ${rootResp.status}`;
             await delay(150, this.lifetime.signal);
             continue;
           }

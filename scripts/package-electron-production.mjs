@@ -23,16 +23,19 @@ function resolveWindowsResourceVersion(appVersion) {
   return `${coreComponents.join('.')}.0`;
 }
 
-function resolvePhpDirectoryForPackaging(appRoot) {
-  const exeName = process.platform === 'win32' ? 'php.exe' : 'php';
-  if (process.env.GROCY_PHP_BIN && existsSync(process.env.GROCY_PHP_BIN)) {
-    return path.dirname(process.env.GROCY_PHP_BIN);
+function resolveWindowsPhpDirectoryForPackaging(appRoot) {
+  if (process.env.GROCY_PHP_BIN?.trim()) {
+    const explicitBin = process.env.GROCY_PHP_BIN.trim();
+    if (!existsSync(explicitBin)) {
+      throw new Error(`GROCY_PHP_BIN points to a missing PHP binary: ${explicitBin}`);
+    }
+    return path.dirname(explicitBin);
   }
   const localDir = path.join(appRoot, '.nimi', 'local', 'php');
-  if (existsSync(path.join(localDir, exeName))) {
+  if (existsSync(path.join(localDir, 'php.exe'))) {
     return localDir;
   }
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+  if (process.env.LOCALAPPDATA) {
     const wingetRoot = path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages');
     if (existsSync(wingetRoot)) {
       const dirs = readdirSync(wingetRoot, { withFileTypes: true })
@@ -47,7 +50,52 @@ function resolvePhpDirectoryForPackaging(appRoot) {
       }
     }
   }
-  throw new Error('Could not locate PHP 8.5 installation to bundle inside the Electron production package.');
+  throw new Error(
+    'Could not locate a Windows PHP 8.5 installation to bundle inside the Electron production package. Set GROCY_PHP_BIN or stage PHP 8.5 under .nimi/local/php/.',
+  );
+}
+
+function findMacosPhpExecutable(rootDir) {
+  for (const rel of ['php', path.join('bin', 'php')]) {
+    const candidate = path.join(rootDir, rel);
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolveMacosPhpDirectoryForPackaging(appRoot) {
+  if (process.env.GROCY_MACOS_PHP_DIR?.trim()) {
+    const explicitDir = path.resolve(process.env.GROCY_MACOS_PHP_DIR.trim());
+    if (!findMacosPhpExecutable(explicitDir)) {
+      throw new Error(
+        `GROCY_MACOS_PHP_DIR (${explicitDir}) does not contain a relocatable php binary at php or bin/php.`,
+      );
+    }
+    return explicitDir;
+  }
+  if (process.env.GROCY_PHP_BIN?.trim()) {
+    const explicitBin = path.resolve(process.env.GROCY_PHP_BIN.trim());
+    if (!existsSync(explicitBin)) {
+      throw new Error(`GROCY_PHP_BIN points to a missing PHP binary: ${explicitBin}`);
+    }
+    const parent = path.dirname(explicitBin);
+    return path.basename(parent) === 'bin' ? path.dirname(parent) : parent;
+  }
+  for (const candidateDir of [
+    path.join(appRoot, '.nimi', 'local', 'php-darwin-arm64'),
+    path.join(appRoot, '.nimi', 'local', 'php'),
+  ]) {
+    if (findMacosPhpExecutable(candidateDir)) {
+      return candidateDir;
+    }
+  }
+  throw new Error(
+    'macOS (macos-aarch64) production packaging requires an explicitly staged relocatable PHP 8.5 arm64 runtime. '
+    + 'Set GROCY_MACOS_PHP_DIR (or GROCY_PHP_BIN) or stage it at .nimi/local/php-darwin-arm64/. '
+    + 'Host Homebrew PHP is intentionally not auto-bundled because its dylib load paths are not relocatable.',
+  );
 }
 
 const MACOS_BUILD = process.platform === 'darwin' && process.arch === 'arm64';
@@ -114,17 +162,34 @@ const GROCY_UPSTREAM_DIRS = [
   'views',
 ];
 
-const WINDOWS_PHP_REQUIRED_EXTS = new Set([
-  'php_fileinfo.dll',
-  'php_gd.dll',
-  'php_intl.dll',
-  'php_mbstring.dll',
-  'php_pdo_sqlite.dll',
-  'php_sqlite3.dll',
-  'php_curl.dll',
-  'php_openssl.dll',
-  'php_zip.dll',
-]);
+const WINDOWS_PHP_REQUIRED_EXTS = [
+  'fileinfo',
+  'gd',
+  'intl',
+  'mbstring',
+  'pdo_sqlite',
+  'sqlite3',
+  'curl',
+  'openssl',
+  'zip',
+];
+
+const GROCY_REQUIRED_PHP_MODULES = [
+  'fileinfo',
+  'pdo_sqlite',
+  'gd',
+  'ctype',
+  'intl',
+  'zlib',
+  'mbstring',
+  'filter',
+  'iconv',
+  'tokenizer',
+  'json',
+];
+
+const MIN_PHP_VERSION = [8, 5, 0];
+const MIN_SQLITE_VERSION = [3, 40, 0];
 
 try {
   const icons = prepareElectronIcons(appRoot, { required: true });
@@ -209,9 +274,24 @@ try {
     await copyFile(path.join(appRoot, file), path.join(grocyAppResource, file));
   }
 
+  const composerAutoloadSrc = path.join(appRoot, 'packages', 'autoload.php');
+  if (!existsSync(composerAutoloadSrc)) {
+    throw new Error(
+      `Upstream Grocy Composer packages are missing (${composerAutoloadSrc}; composer.json uses vendor-dir "packages"). Run "pnpm run build:grocy-runtime" (or "composer install --no-dev") before packaging.`,
+    );
+  }
+  const frontendVendorSrc = path.join(appRoot, 'public', 'packages', 'jquery', 'dist', 'jquery.min.js');
+  if (!existsSync(frontendVendorSrc)) {
+    throw new Error(
+      `Upstream Grocy frontend vendor packages are missing (${frontendVendorSrc}). Run "pnpm run build:grocy-runtime" before packaging.`,
+    );
+  }
+
   for (const dir of GROCY_UPSTREAM_DIRS) {
     const srcDir = path.join(appRoot, dir);
-    if (!existsSync(srcDir)) continue;
+    if (!existsSync(srcDir)) {
+      throw new Error(`Required upstream Grocy directory is missing: ${srcDir}`);
+    }
     await cp(srcDir, path.join(grocyAppResource, dir), {
       recursive: true,
       dereference: true,
@@ -228,7 +308,7 @@ try {
   }
 
   if (!MACOS_BUILD) {
-    const phpSourceDir = resolvePhpDirectoryForPackaging(appRoot);
+    const phpSourceDir = resolveWindowsPhpDirectoryForPackaging(appRoot);
     const phpEntries = await readdir(phpSourceDir, { withFileTypes: true });
     for (const entry of phpEntries) {
       if (entry.isFile()) {
@@ -238,15 +318,37 @@ try {
         }
       }
     }
+    if (!existsSync(path.join(grocyPhpResource, 'php.exe'))) {
+      throw new Error(`Staged Windows PHP runtime is missing php.exe (source: ${phpSourceDir}).`);
+    }
+    if (!existsSync(path.join(grocyPhpResource, 'php8.dll'))) {
+      throw new Error(`Staged Windows PHP runtime is missing php8.dll (source: ${phpSourceDir}).`);
+    }
     const phpExtSrc = path.join(phpSourceDir, 'ext');
+    if (!existsSync(phpExtSrc)) {
+      throw new Error(`Windows PHP extension directory not found at ${phpExtSrc}.`);
+    }
     const phpExtDst = path.join(grocyPhpResource, 'ext');
     await mkdir(phpExtDst, { recursive: true });
-    for (const extFile of WINDOWS_PHP_REQUIRED_EXTS) {
-      const candidate = path.join(phpExtSrc, extFile);
-      if (existsSync(candidate)) {
-        await copyFile(candidate, path.join(phpExtDst, extFile));
+    const missingDlls = [];
+    for (const extName of WINDOWS_PHP_REQUIRED_EXTS) {
+      const dllName = `php_${extName}.dll`;
+      const candidate = path.join(phpExtSrc, dllName);
+      if (!existsSync(candidate)) {
+        missingDlls.push(dllName);
+        continue;
       }
+      await copyFile(candidate, path.join(phpExtDst, dllName));
     }
+    if (missingDlls.length > 0) {
+      throw new Error(`Missing required Windows PHP extension DLL(s) in ${phpExtSrc}: ${missingDlls.join(', ')}`);
+    }
+    await verifyStagedPhpRuntime(grocyPhpResource, stagingRoot, { macos: false, label: 'staged Windows PHP' });
+  } else {
+    const macPhpSourceDir = resolveMacosPhpDirectoryForPackaging(appRoot);
+    await cp(macPhpSourceDir, grocyPhpResource, { recursive: true, dereference: true });
+    await verifyMacosPhpRelocatable(grocyPhpResource);
+    await verifyStagedPhpRuntime(grocyPhpResource, stagingRoot, { macos: true, label: 'staged macOS PHP' });
   }
 
   await mkdir(packagerTempRoot, { recursive: true });
@@ -314,7 +416,7 @@ try {
   const resourcesRoot = MACOS_BUILD
     ? path.join(expectedPackageRoot, `${APP_EXECUTABLE_NAME}.app`, 'Contents', 'Resources')
     : path.join(expectedPackageRoot, 'resources');
-  await assertCleanAppBundle(resourcesRoot);
+  await assertCleanAppBundle(resourcesRoot, stagingRoot);
   packageCompleted = true;
   process.stdout.write(`[nimi-app] Electron production package: ${expectedPackageRoot}\n`);
 } finally {
@@ -378,7 +480,179 @@ async function listTreePaths(rootDir, prefix = '') {
   return paths;
 }
 
-async function assertCleanAppBundle(resourcesRoot) {
+async function execCapture(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      ...options,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+}
+
+function compareSemverTuple(actualVersion, minTuple) {
+  const parts = actualVersion.split(/[^0-9]+/u).filter(Boolean).map((p) => Number.parseInt(p, 10));
+  for (let i = 0; i < minTuple.length; i += 1) {
+    const a = parts[i] ?? 0;
+    const b = minTuple[i] ?? 0;
+    if (a > b) return 1;
+    if (a < b) return -1;
+  }
+  return 0;
+}
+
+function escapeIniPath(value) {
+  return value.replace(/\\/gu, '/').replace(/"/gu, '\\"');
+}
+
+async function verifyMacosPhpRelocatable(phpResourceDir) {
+  const phpBin = findMacosPhpExecutable(phpResourceDir);
+  if (!phpBin) {
+    throw new Error(`Staged macOS PHP runtime in ${phpResourceDir} is missing php or bin/php.`);
+  }
+  const treePaths = await listTreePaths(phpResourceDir);
+  const machTargets = [
+    phpBin,
+    ...treePaths
+      .filter((rel) => rel.endsWith('.dylib') || rel.endsWith('.so'))
+      .map((rel) => path.join(phpResourceDir, rel)),
+  ];
+  const allowedPrefixes = ['/usr/lib/', '/System/Library/', '@rpath/', '@loader_path/', '@executable_path/'];
+  for (const target of machTargets) {
+    const res = await execCapture('otool', ['-L', target]);
+    if (res.code !== 0) {
+      throw new Error(`otool -L failed for ${target}: ${res.stderr.trim() || `exit ${String(res.code)}`}`);
+    }
+    const lines = res.stdout.split(/\r?\n/u).slice(1);
+    for (const rawLine of lines) {
+      const dep = rawLine.trim().split(/\s+/u)[0];
+      if (!dep) continue;
+      if (path.resolve(dep) === path.resolve(target)) continue;
+      if (!allowedPrefixes.some((prefix) => dep.startsWith(prefix))) {
+        throw new Error(
+          `Non-relocatable macOS library dependency in ${target}: ${dep}. Bundle a static or @loader_path/@rpath-rewritten PHP 8.5 arm64 build.`,
+        );
+      }
+    }
+  }
+}
+
+async function verifyStagedPhpRuntime(phpResourceDir, tempRoot, { macos, label }) {
+  const phpBin = macos
+    ? findMacosPhpExecutable(phpResourceDir)
+    : path.join(phpResourceDir, 'php.exe');
+  if (!phpBin || !existsSync(phpBin)) {
+    throw new Error(`Cannot probe ${label}: PHP executable missing under ${phpResourceDir}.`);
+  }
+
+  const probeIniPath = path.join(tempRoot, `probe-${macos ? 'macos' : 'win32'}-${Date.now()}.ini`);
+  const iniLines = [
+    '[PHP]',
+    'engine = On',
+    'display_startup_errors = On',
+    'error_reporting = E_ALL',
+    'date.timezone = "UTC"',
+  ];
+
+  if (!macos) {
+    const extDir = path.join(phpResourceDir, 'ext');
+    iniLines.push(`extension_dir = "${escapeIniPath(extDir)}"`);
+    for (const extName of WINDOWS_PHP_REQUIRED_EXTS) {
+      iniLines.push(`extension=${extName}`);
+    }
+  } else {
+    const extDir = [path.join(phpResourceDir, 'ext'), path.join(path.dirname(phpBin), 'ext')]
+      .find((dir) => existsSync(dir));
+    if (extDir) {
+      const sharedExts = WINDOWS_PHP_REQUIRED_EXTS.filter((ext) => existsSync(path.join(extDir, `${ext}.so`)));
+      if (sharedExts.length > 0) {
+        iniLines.push(`extension_dir = "${escapeIniPath(extDir)}"`);
+        for (const ext of sharedExts) {
+          iniLines.push(`extension=${ext}.so`);
+        }
+      }
+    }
+  }
+
+  await writeFile(probeIniPath, `${iniLines.join('\n')}\n`, 'utf8');
+
+  const systemRoot = process.env.SYSTEMROOT || 'C:\\Windows';
+  const probeEnv = macos
+    ? {
+        PATH: `${path.dirname(phpBin)}:/usr/bin:/bin`,
+        PHP_INI_SCAN_DIR: '',
+      }
+    : {
+        SYSTEMROOT: systemRoot,
+        TEMP: process.env.TEMP,
+        TMP: process.env.TMP,
+        PATH: `${phpResourceDir};${path.join(systemRoot, 'System32')};${systemRoot}`,
+        PHP_INI_SCAN_DIR: '',
+      };
+
+  const modulesRes = await execCapture(phpBin, ['-n', '-c', probeIniPath, '-m'], { env: probeEnv });
+  if (modulesRes.code !== 0) {
+    throw new Error(
+      `Post-stage PHP module probe failed for ${label} (${modulesRes.signal || `exit ${String(modulesRes.code)}`}): ${modulesRes.stderr.trim() || modulesRes.stdout.trim()}`,
+    );
+  }
+  const combinedWarnings = `${modulesRes.stderr}\n${modulesRes.stdout}`;
+  if (/PHP Startup:|Unable to load dynamic library|PHP Warning:/iu.test(combinedWarnings)) {
+    throw new Error(`Post-stage PHP module probe reported startup warnings for ${label}:\n${combinedWarnings.trim()}`);
+  }
+
+  const loadedModules = new Set(
+    modulesRes.stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trim().toLowerCase())
+      .filter((line) => line.length > 0 && !line.startsWith('[')),
+  );
+
+  const requiredModules = macos
+    ? GROCY_REQUIRED_PHP_MODULES
+    : [...new Set([...GROCY_REQUIRED_PHP_MODULES, ...WINDOWS_PHP_REQUIRED_EXTS])];
+  const missingModules = requiredModules.filter((mod) => !loadedModules.has(mod));
+  if (missingModules.length > 0) {
+    throw new Error(
+      `Post-stage PHP module probe for ${label} is missing required module(s): ${missingModules.join(', ')}`,
+    );
+  }
+
+  const versionRes = await execCapture(
+    phpBin,
+    ['-n', '-c', probeIniPath, '-r', "echo PHP_VERSION . '|' . (new PDO('sqlite::memory:'))->query('select sqlite_version()')->fetchColumn();"],
+    { env: probeEnv },
+  );
+  if (versionRes.code !== 0) {
+    throw new Error(
+      `Post-stage PHP version/SQLite probe failed for ${label}: ${versionRes.stderr.trim() || versionRes.stdout.trim()}`,
+    );
+  }
+  const [phpVersion = '', sqliteVersion = ''] = versionRes.stdout.trim().split('|');
+  if (compareSemverTuple(phpVersion, MIN_PHP_VERSION) < 0) {
+    throw new Error(`${label} version ${phpVersion} is below required PHP ${MIN_PHP_VERSION.join('.')}.`);
+  }
+  if (compareSemverTuple(sqliteVersion, MIN_SQLITE_VERSION) < 0) {
+    throw new Error(`${label} SQLite version ${sqliteVersion} is below required SQLite ${MIN_SQLITE_VERSION.join('.')}.`);
+  }
+  process.stdout.write(
+    `[nimi-app] Verified ${label}: PHP ${phpVersion}, SQLite ${sqliteVersion}, ${requiredModules.length}/${requiredModules.length} required modules loaded.\n`,
+  );
+}
+
+async function assertCleanAppBundle(resourcesRoot, tempRoot) {
   const asarPaths = await listAsarPaths(path.join(resourcesRoot, 'app.asar'));
   const unpackedPaths = await listTreePaths(path.join(resourcesRoot, 'app.asar.unpacked'));
   const allPaths = [...asarPaths, ...unpackedPaths];
@@ -397,6 +671,22 @@ async function assertCleanAppBundle(resourcesRoot) {
       }
     }
   }
+
+  const packagedGrocyRuntime = path.join(resourcesRoot, 'grocy-runtime');
+  for (const requiredRel of [
+    'grocy-router.php',
+    path.join('grocy', 'packages', 'autoload.php'),
+    path.join('grocy', 'public', 'packages', 'jquery', 'dist', 'jquery.min.js'),
+  ]) {
+    const full = path.join(packagedGrocyRuntime, requiredRel);
+    if (!existsSync(full)) {
+      throw new Error(`Packaged Grocy bundle is missing required runtime asset: ${full}`);
+    }
+  }
+  await verifyStagedPhpRuntime(path.join(packagedGrocyRuntime, 'php'), tempRoot, {
+    macos: MACOS_BUILD,
+    label: `packaged ${MACOS_BUILD ? 'macOS' : 'Windows'} PHP`,
+  });
 }
 
 async function findCachedElectronZipDir(version, platform, arch) {

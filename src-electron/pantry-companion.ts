@@ -239,15 +239,29 @@ function assertOnlyAllowedKeys(input: Record<string, unknown>, allowed: readonly
   }
 }
 
+const MAX_TRACKED_CALL_IDS = 10_000;
+
 export class PantryCompanion {
   private readonly lifetime = new AbortController();
   private target?: string;
   private readonly active = new Map<string, AbortController>();
+  private readonly handledCallIds = new Set<string>();
+  private readonly canceledCallIds = new Set<string>();
 
   constructor(
     private readonly integration: PantryIntegrationClient,
     private readonly backend: PantryBackendClient,
   ) {}
+
+  private recordBounded(set: Set<string>, callId: string): void {
+    if (set.size >= MAX_TRACKED_CALL_IDS) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) {
+        set.delete(oldest);
+      }
+    }
+    set.add(callId);
+  }
 
   getTargetRef(): string | undefined {
     return this.target;
@@ -269,9 +283,14 @@ export class PantryCompanion {
           break;
         }
         for (const canceledCallId of batch.canceledCallIds) {
+          this.recordBounded(this.canceledCallIds, canceledCallId);
           this.active.get(canceledCallId)?.abort();
         }
         for (const call of batch.calls) {
+          if (this.canceledCallIds.has(call.callId) || this.handledCallIds.has(call.callId)) {
+            continue;
+          }
+          this.recordBounded(this.handledCallIds, call.callId);
           void this.handleCall(call).catch(() => {
             // Invalidated sessions cannot deliver completions.
           });
@@ -459,6 +478,9 @@ export class PantryCompanion {
   }
 
   private async handleCall(call: NimiIntegrationProviderCall): Promise<void> {
+    if (this.canceledCallIds.has(call.callId) || this.lifetime.signal.aborted) {
+      return;
+    }
     const controller = new AbortController();
     this.active.set(call.callId, controller);
     try {
@@ -471,7 +493,7 @@ export class PantryCompanion {
           ? error.message
           : 'PANTRY_REQUEST_FAILED';
       }
-      if (controller.signal.aborted || this.lifetime.signal.aborted) {
+      if (this.canceledCallIds.has(call.callId) || controller.signal.aborted || this.lifetime.signal.aborted) {
         return;
       }
       await this.integration.completeProvider({
