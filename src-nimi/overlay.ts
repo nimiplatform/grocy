@@ -10,7 +10,7 @@ import {
   type MealieShoppingListSummary,
   type SuggestedShoppingItem,
 } from './kitchen-assistant.js';
-import { initNimiShellForGrocy } from './shell-bootstrap.js';
+import { attachGrocyScopeLifecycle, initNimiShellForGrocy } from './shell-bootstrap.js';
 
 function isEmbeddedGrocyFrame(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -165,6 +165,7 @@ function mountAiKitchenModal(): void {
   let activeImportedMealieRecipeId = '';
   let activeImportedMealieRecipeName = '';
   let activeAbort: AbortController | null = null;
+  let accountEpoch = 0;
 
   const populateMealieLists = (lists: readonly MealieShoppingListSummary[]) => {
     shopListSelect.replaceChildren();
@@ -211,8 +212,12 @@ function mountAiKitchenModal(): void {
   };
 
   const clearAccountScopedAiState = () => {
+    accountEpoch += 1;
     activeAbort?.abort();
     activeAbort = null;
+    generateBtn.disabled = false;
+    cancelBtn.hidden = true;
+    sendMealieBtn.disabled = false;
     latestGeneratedText = '';
     promptInput.value = '';
     outputBox.hidden = true;
@@ -225,11 +230,14 @@ function mountAiKitchenModal(): void {
     setNotice(null);
   };
 
-  const shellEl = getNimiShell();
-  shellEl?.addEventListener('nimi:scope-change', (event) => {
-    if (!event.detail.retained) {
+  attachGrocyScopeLifecycle(getNimiShell(), {
+    onTransientDisconnect: () => {
+      // Transient disconnect on the same view: abort active AI stream while preserving user drafts.
+      activeAbort?.abort();
+    },
+    onAccountRevoked: () => {
       clearAccountScopedAiState();
-    }
+    },
   });
 
   const presetPrompts = [
@@ -380,6 +388,7 @@ function mountAiKitchenModal(): void {
     }
 
     const controller = new AbortController();
+    const runEpoch = accountEpoch;
     activeAbort = controller;
     generateBtn.disabled = true;
     cancelBtn.hidden = false;
@@ -392,9 +401,14 @@ function mountAiKitchenModal(): void {
         snapshot: latestSnapshot,
         signal: controller.signal,
         onDelta: (text) => {
+          if (runEpoch !== accountEpoch) return;
           outputBox.textContent = text;
         },
       });
+
+      if (runEpoch !== accountEpoch) {
+        return;
+      }
 
       if (result.status === 'completed') {
         latestGeneratedText = result.text;
@@ -412,21 +426,30 @@ function mountAiKitchenModal(): void {
         setNotice(result.message, true);
       }
     } catch (error) {
+      if (runEpoch !== accountEpoch) {
+        return;
+      }
       setNotice(error instanceof Error ? error.message : 'AI request failed.', true);
     } finally {
-      activeAbort = null;
-      generateBtn.disabled = false;
-      cancelBtn.hidden = true;
+      if (activeAbort === controller) {
+        activeAbort = null;
+        generateBtn.disabled = false;
+        cancelBtn.hidden = true;
+      }
     }
   });
 
   sendMealieBtn.addEventListener('click', async () => {
     if (!latestGeneratedText.trim()) return;
+    const reqEpoch = accountEpoch;
     sendMealieBtn.disabled = true;
     resetMealieHandoffState();
     mealieStatus.textContent = 'Sending to Mealie...';
     try {
       const resp = await sendRecipeToMealie(latestGeneratedText);
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       if (!resp.ok) {
         mealieStatus.textContent = resp.message;
         return;
@@ -443,14 +466,20 @@ function mountAiKitchenModal(): void {
         mealieFollowups.hidden = false;
       }
     } catch (error) {
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       mealieStatus.textContent = error instanceof Error ? error.message : 'Could not send to Mealie.';
     } finally {
-      sendMealieBtn.disabled = false;
+      if (reqEpoch === accountEpoch) {
+        sendMealieBtn.disabled = false;
+      }
     }
   });
 
   planMealieBtn.addEventListener('click', async () => {
     if (!activeImportedMealieRecipeId) return;
+    const reqEpoch = accountEpoch;
     planMealieBtn.disabled = true;
     planStatus.textContent = 'Adding to Meal Plan...';
     try {
@@ -459,18 +488,27 @@ function mountAiKitchenModal(): void {
         planDateInput.value,
         activeImportedMealieTargetRef,
       );
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       planStatus.textContent = resp.ok
         ? `Planned "${activeImportedMealieRecipeName}" for ${planDateInput.value}.`
         : resp.message;
     } catch (error) {
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       planStatus.textContent = error instanceof Error ? error.message : 'Could not update Mealie Meal Plan.';
     } finally {
-      planMealieBtn.disabled = false;
+      if (reqEpoch === accountEpoch) {
+        planMealieBtn.disabled = false;
+      }
     }
   });
 
   shopMealieBtn.addEventListener('click', async () => {
     if (!activeImportedMealieRecipeId || !shopListSelect.value) return;
+    const reqEpoch = accountEpoch;
     shopMealieBtn.disabled = true;
     shopStatus.textContent = 'Adding ingredients...';
     try {
@@ -479,13 +517,21 @@ function mountAiKitchenModal(): void {
         shopListSelect.value,
         activeImportedMealieTargetRef,
       );
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       shopStatus.textContent = resp.ok
         ? `Added ingredients to "${resp.listName}".`
         : resp.message;
     } catch (error) {
+      if (reqEpoch !== accountEpoch) {
+        return;
+      }
       shopStatus.textContent = error instanceof Error ? error.message : 'Could not update Mealie shopping list.';
     } finally {
-      shopMealieBtn.disabled = false;
+      if (reqEpoch === accountEpoch) {
+        shopMealieBtn.disabled = false;
+      }
     }
   });
 }
