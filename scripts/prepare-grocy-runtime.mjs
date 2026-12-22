@@ -123,12 +123,28 @@ if (!existsSync(jqueryCheck)) {
   const frontendModules = path.join(frontendDir, 'node_modules');
   if (!existsSync(path.join(frontendModules, 'jquery', 'dist', 'jquery.min.js'))) {
     process.stdout.write('[grocy] Installing upstream Grocy frontend vendor packages...\n');
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const res = spawnSync(
-      npmCmd,
-      ['install', '--allow-git=all', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--legacy-peer-deps'],
-      { cwd: frontendDir, stdio: 'inherit', windowsHide: true },
-    );
+    const npmArgs = [
+      'install',
+      '--allow-git=all',
+      '--omit=dev',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--no-save',
+      '--no-package-lock',
+      '--legacy-peer-deps',
+    ];
+    const res = process.platform === 'win32'
+      ? spawnSync('cmd.exe', ['/d', '/s', '/c', `npm ${npmArgs.join(' ')}`], {
+          cwd: frontendDir,
+          stdio: 'inherit',
+          windowsHide: true,
+        })
+      : spawnSync('npm', npmArgs, {
+          cwd: frontendDir,
+          stdio: 'inherit',
+          windowsHide: true,
+        });
     if (res.status !== 0) {
       throw res.error || new Error(`Grocy frontend package install failed with exit code ${String(res.status)}`);
     }
