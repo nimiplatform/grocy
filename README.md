@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [grocy/grocy](https://github.com/grocy/grocy)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 -----
 
 <div align="center">
@@ -19,6 +25,8 @@
 See the website. &rarr; <https://grocy.info>
 
 ## Questions / Help / Bug Reports / Feature Requests
+
+For the Nimi edition, [report issues to Nimi](https://github.com/nimiplatform/nimi/issues). The following channels are for the original project.
 
 - Help & Usage Questions &rarr;  [r/grocy on Reddit](https://www.reddit.com/r/grocy)
 - Bug Reports & Feature Requests &rarr; [Issue Tracker](https://github.com/grocy/grocy/issues/new/choose)

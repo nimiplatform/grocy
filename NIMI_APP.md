@@ -43,6 +43,6 @@ Each operation is granted individually in Nimi Home, write operations are never 
 
 ## Help & Upstream Project
 
-- Grocy Nimi adaptation & issue tracker: https://github.com/nimiplatform/grocy/issues
+- [Nimi fork](https://github.com/nimiplatform/grocy) · [Report an issue](https://github.com/nimiplatform/nimi/issues)
 - Upstream Grocy project (MIT): https://github.com/grocy/grocy
 - Grocy documentation & community: https://grocy.info

@@ -11,7 +11,7 @@
   "author": "Bernd Bestel and Grocy contributors; Nimi adaptation contributors",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/nimiplatform/grocy/issues"
+    "url": "https://github.com/nimiplatform/nimi/issues"
   },
   "packageManager": "pnpm@10.34.9",
   "engines": {
